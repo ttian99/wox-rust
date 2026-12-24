@@ -12,6 +12,8 @@ use windows_sys::{
 pub const READY: u32 = WM_APP + 2;
 #[derive(Default)]
 struct Panel {
+    pointer: Option<isize>,
+    wheel_delta: i32,
     clips: crate::clips::History,
     cfg: crate::config::Config,
     tools: Vec<Action>,
@@ -34,6 +36,49 @@ struct Panel {
 }
 thread_local! {static PANEL:RefCell<Panel>=RefCell::default();}
 impl Panel {
+    fn home_rows(&self) -> Vec<crate::tools::Row> {
+        let mut seen = std::collections::HashSet::new();
+        let mut rows = Vec::new();
+        let mut recent = self
+            .records
+            .launches
+            .iter()
+            .filter(|_| !self.records.disabled);
+        let mut favorites = self.records.favorites.iter();
+        loop {
+            let pair = [recent.next().map(|(id, name)| (id, name)), favorites.next()];
+            if pair.iter().all(Option::is_none) {
+                break;
+            }
+            for (id, name) in pair.into_iter().flatten() {
+                if !seen.insert(id.to_lowercase()) {
+                    continue;
+                }
+                let favorite = self.records.favorites.contains_key(id);
+                let tag = match (favorite, self.cfg.english) {
+                    (true, true) => "Favorite",
+                    (true, false) => "收藏",
+                    (false, true) => "Recent",
+                    (false, false) => "最近",
+                };
+                let app = App {
+                    name: name.clone(),
+                    id: id.clone(),
+                    alias: String::new(),
+                    source: if id.starts_with("shell:AppsFolder\\") {
+                        Source::Packaged
+                    } else {
+                        Source::File
+                    },
+                };
+                rows.push((name.clone(), format!("{tag}  ·  {id}"), Action::Open(app)));
+                if rows.len() >= self.cfg.rows * 4 {
+                    return rows;
+                }
+            }
+        }
+        rows
+    }
     fn saved(&self, term: &str) -> Vec<crate::tools::Row> {
         let frequent = term.starts_with('*');
         let filter = term.trim_start_matches('*').trim().to_lowercase();
@@ -87,7 +132,9 @@ impl Panel {
         }
         self.tools.clear();
         let q = self.query.raw.trim();
-        let rows = if let Some(filter) = q.strip_prefix(":clip") {
+        let rows = if q.is_empty() {
+            self.home_rows()
+        } else if let Some(filter) = q.strip_prefix(":clip") {
             self.clips.rows(filter, self.cfg.clips)
         } else if q.eq_ignore_ascii_case("b") || q.starts_with("b ") || q.starts_with("B ") {
             self.saved(q[1..].trim())
@@ -274,7 +321,7 @@ pub unsafe fn init(h: HWND) {
     })
 }
 pub unsafe fn height(d: i32) -> i32 {
-    PANEL.with_borrow(|p| (68 + 50 * p.rows() as i32) * d / 96)
+    PANEL.with_borrow(|p| (96 + 50 * p.rows() as i32) * d / 96)
 }
 unsafe fn refresh(h: HWND) {
     let mut rect = zeroed();
@@ -383,30 +430,45 @@ fn file_highlight() {
         [1, 2, 3, 4, 6, 7]
     );
 }
+struct Font(HFONT);
+impl Drop for Font {
+    fn drop(&mut self) {
+        unsafe {
+            DeleteObject(self.0);
+        }
+    }
+}
+// Only used by immediate-mode drawing. Edit controls own their own fonts.
+unsafe fn draw_font(size: i32, symbol: bool) -> HFONT {
+    thread_local! {static FONTS:RefCell<Vec<(i32,bool,Font)>>=const{RefCell::new(Vec::new())};}
+    FONTS.with_borrow_mut(|fonts| {
+        if let Some((_, _, font)) = fonts.iter().find(|(s, g, _)| *s == size && *g == symbol) {
+            return font.0;
+        }
+        let face = if symbol {
+            w!("Segoe MDL2 Assets")
+        } else {
+            w!("Microsoft YaHei UI")
+        };
+        let font = CreateFontW(-size, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, face);
+        if !font.is_null() {
+            if fonts.len() >= 12 {
+                fonts.remove(0);
+            }
+            fonts.push((size, symbol, Font(font)));
+        }
+        font
+    })
+}
 unsafe fn line(dc: HDC, rect: RECT, size: i32, color: u32, s: &str, marks: &[usize]) {
-    let font = CreateFontW(
-        -size,
-        0,
-        0,
-        0,
-        400,
-        0,
-        0,
-        0,
-        1,
-        0,
-        0,
-        5,
-        0,
-        w!("Microsoft YaHei UI"),
-    );
+    let font = draw_font(size, false);
     let old = SelectObject(dc, font);
-    let mut text: Vec<u16> = s.encode_utf16().collect();
+    let text: Vec<u16> = s.encode_utf16().collect();
     let mut r = rect;
     SetTextColor(dc, color);
     DrawTextW(
         dc,
-        text.as_mut_ptr(),
+        text.as_ptr(),
         text.len() as i32,
         &mut r,
         DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
@@ -436,7 +498,8 @@ unsafe fn line(dc: HDC, rect: RECT, size: i32, color: u32, s: &str, marks: &[usi
                 text[start..].as_ptr(),
                 c.len_utf16() as _,
             );
-            let brush = CreateSolidBrush(GetTextColor(dc));
+            SetDCBrushColor(dc, GetTextColor(dc));
+            let brush = GetStockObject(DC_BRUSH);
             let bottom = (rect.top + after.cy).min(rect.bottom);
             FillRect(
                 dc,
@@ -448,17 +511,60 @@ unsafe fn line(dc: HDC, rect: RECT, size: i32, color: u32, s: &str, marks: &[usi
                 },
                 brush,
             );
-            DeleteObject(brush);
         }
         start = end;
     }
     SelectObject(dc, old);
-    DeleteObject(font);
+}
+fn symbol(action: Option<&Action>, q: &str, file: bool) -> u16 {
+    match action {
+        Some(Action::Settings) => 0xe713,
+        Some(Action::Exit) => 0xe7e8,
+        Some(Action::Rebuild) => 0xe72c,
+        Some(Action::Browse(_)) => 0xe774,
+        Some(Action::Cmd(..)) => 0xe756,
+        Some(Action::Favorite(_)) => 0xe734,
+        Some(Action::Pin(_)) => 0xe718,
+        Some(Action::Copy(_)) => 0xe8c8,
+        Some(Action::Locate(_)) => 0xe8b7,
+        Some(Action::Restore(prefix)) if q.trim() == ":" => match prefix.trim() {
+            "@" => 0xe756,
+            "cd" => 0xe8b7,
+            "b" => 0xe734,
+            "b *" => 0xe823,
+            ":clip" => 0xe77f,
+            ":sys" => 0xe713,
+            _ => 0xe71d,
+        },
+        Some(Action::Restore(_)) => 0xe823,
+        Some(Action::Text(_)) if q.starts_with(":clip") => 0xe77f,
+        Some(Action::Text(_)) => 0xe8ef,
+        _ if q.starts_with("cd ") => 0xe8b7,
+        _ if file => 0xe8a5,
+        _ => 0xe71d,
+    }
+}
+pub fn edit_size() -> i32 {
+    PANEL.with_borrow(|p| p.cfg.font)
+}
+unsafe fn glyph(dc: HDC, mut r: RECT, ch: u16, size: i32) {
+    let font = draw_font(size, true);
+    let old = SelectObject(dc, font);
+    SetTextColor(dc, crate::ui::colors().accent);
+    DrawTextW(
+        dc,
+        &ch,
+        1,
+        &mut r,
+        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+    );
+    SelectObject(dc, old);
 }
 pub unsafe fn paint(h: HWND, dc: HDC) {
     let mut rc: RECT = zeroed();
     GetClientRect(h, &mut rc);
-    let scale = |n: i32| n * GetDpiForWindow(h) as i32 / 96;
+    let dpi = GetDpiForWindow(h) as i32;
+    let scale = |n: i32| n * dpi / 96;
     SetBkMode(dc, TRANSPARENT as _);
     PANEL.with_borrow_mut(|p| {
         let box_at = |x, y, b| RECT {
@@ -467,62 +573,199 @@ pub unsafe fn paint(h: HWND, dc: HDC) {
             bottom: scale(b),
             right: rc.right - scale(14),
         };
+        let colors = crate::ui::colors();
+        let pen = CreatePen(PS_SOLID, scale(2), colors.accent);
+        let previous = SelectObject(dc, pen);
+        let brush = SelectObject(dc, GetStockObject(NULL_BRUSH));
+        Ellipse(dc, scale(21), scale(17), scale(39), scale(35));
+        MoveToEx(dc, scale(36), scale(32), null_mut());
+        LineTo(dc, scale(44), scale(40));
+        SelectObject(dc, brush);
+        SelectObject(dc, previous);
+        DeleteObject(pen);
+        let footer = 60 + 50 * p.rows() as i32;
+        SetDCBrushColor(dc, colors.selection);
+        for pos in [54, footer + 3] {
+            FillRect(
+                dc,
+                &RECT {
+                    left: scale(16),
+                    top: scale(pos),
+                    right: rc.right - scale(16),
+                    bottom: scale(pos) + 1,
+                },
+                GetStockObject(DC_BRUSH),
+            );
+        }
+        let hint = if p.overlay.is_none() && p.query.raw.trim() == ":" {
+            if p.cfg.english {
+                "↑ ↓  Select      Enter  Continue      Esc  Hide"
+            } else {
+                "↑ ↓  选择      Enter  进入      Esc  隐藏"
+            }
+        } else if p.overlay.is_some() {
+            "Esc  返回 / Back    ·    Enter  确认 / Select"
+        } else if !p.hits.is_empty()
+            && matches!(
+                p.action(p.selected),
+                Some(Action::Open(_) | Action::Cmd(..))
+            )
+        {
+            if p.cfg.english {
+                "Enter  Open      Ctrl+O  Actions      F1  Settings"
+            } else {
+                "Enter  打开      Ctrl+O  更多操作      F1  设置"
+            }
+        } else if p.cfg.english {
+            "F1  Settings      :  Commands      Ctrl+H  History"
+        } else {
+            "F1  设置      :  快捷入口      Ctrl+H  历史"
+        };
+        line(
+            dc,
+            box_at(20, footer + 10, footer + 33),
+            scale(13),
+            colors.muted,
+            hint,
+            &[],
+        );
         if !p.error.is_empty() || p.hits.is_empty() {
             let note = if !p.error.is_empty() {
                 p.error.clone()
-            } else if p.cfg.english{
-if p.overlay.is_some(){"No entries · Esc to return".into()}else if !p.query.raw.trim().is_empty() && !p.busy {if p.pending{"Searching…"}else if p.offline{"Everything unavailable"}else{"No results"}.into()}else{format!("{} apps   F1 Settings    F2 Pinyin {}    F5 Rebuild    Ctrl+H History    F6 Logging {}    F7 Clear",p.idx.apps.len(),if p.pinyin{"on"}else{"off"},if p.records.disabled{"off"}else{"on"})}
-} else if p.overlay.is_some(){"无匹配记录 · Esc 返回".into()}else if !p.query.raw.trim().is_empty() && !p.busy {
-                if p.pending{"正在搜索文件…"}else if p.offline{"Everything 不可用 · 输入新查询重试"}else{"没有匹配结果"}.into()
+            } else if p.overlay.is_some() {
+                "无匹配记录 / No entries".into()
+            } else if p.busy {
+                "正在索引 / Indexing…".into()
+            } else if p.query.raw.trim().is_empty() {
+                if p.cfg.english {
+                    format!("Search {} apps, files and commands", p.idx.apps.len())
+                } else {
+                    format!("搜索 {} 个程序、文件或快捷命令", p.idx.apps.len())
+                }
+            } else if p.pending {
+                "正在搜索 / Searching…".into()
+            } else if p.offline {
+                "Everything 不可用 / Offline".into()
             } else {
-                format!(
-                    "{}   ·   {} 个程序   F1 设置   F2  拼音{}      F5  更新索引    Ctrl+H  历史    F6  记录{}    F7  清空",
-                    if p.busy { "正在索引" } else { "Wox Rust" },
-                    p.idx.apps.len(),
-                    if p.pinyin { "已开" } else { "已关" },if p.records.disabled{"已关"}else{"已开"}
-                )
+                "无匹配结果 / No results".into()
             };
-            line(dc, box_at(20, 75, 110), scale(14), crate::ui::colors().muted, &note, &[]);
+            line(
+                dc,
+                box_at(20, 75, 110),
+                scale(14),
+                crate::ui::colors().muted,
+                &note,
+                &[],
+            );
             return;
         }
         for (i, hit) in p.hits.iter().enumerate().skip(p.top).take(p.cfg.rows) {
             let y = 60 + 50 * (i - p.top) as i32;
             if i == p.selected {
-                let brush = CreateSolidBrush(crate::ui::colors().selection);
+                SetDCBrushColor(dc, colors.selection);
+                let brush = GetStockObject(DC_BRUSH);
                 let old = SelectObject(dc, brush);
                 let pen = SelectObject(dc, GetStockObject(NULL_PEN));
-                RoundRect(dc, scale(9), scale(y), rc.right-scale(9), scale(y+49), scale(14), scale(14));
+                RoundRect(
+                    dc,
+                    scale(9),
+                    scale(y),
+                    rc.right - scale(9),
+                    scale(y + 49),
+                    scale(14),
+                    scale(14),
+                );
                 SelectObject(dc, pen);
                 SelectObject(dc, old);
-                DeleteObject(brush);
+
+                SetDCBrushColor(dc, colors.accent);
+                FillRect(
+                    dc,
+                    &RECT {
+                        left: scale(10),
+                        right: scale(13),
+                        top: scale(y + 12),
+                        bottom: scale(y + 37),
+                    },
+                    GetStockObject(DC_BRUSH),
+                );
             }
             let app = &p.rows_data[hit.index];
-            let icon = if !p.tools.is_empty() || p.overlay.is_some(){0}else{p.worker.as_mut().unwrap().icon(&app.id)};
-            let handle = if icon == 0 {
-                LoadIconW(null_mut(), IDI_APPLICATION)
+            let action = if let Some(o) = &p.overlay {
+                o.actions.get(hit.index)
             } else {
-                icon as _
+                p.tools.get(hit.index)
             };
-            DrawIconEx(
-                dc,
-                scale(20),
-                scale(y + 9),
-                handle,
-                scale(32),
-                scale(32),
-                0,
-                null_mut(),
-                DI_NORMAL,
-            );
+            let target = match action {
+                Some(Action::Open(target)) => Some(target),
+                None => Some(app),
+                _ => None,
+            };
+            let icon = target
+                .and_then(|a| p.worker.as_mut().map(|w| w.icon(&a.id)))
+                .unwrap_or_default();
+            if icon != 0 {
+                DrawIconEx(
+                    dc,
+                    scale(20),
+                    scale(y + 9),
+                    icon as _,
+                    scale(32),
+                    scale(32),
+                    0,
+                    null_mut(),
+                    DI_NORMAL,
+                );
+            } else {
+                glyph(
+                    dc,
+                    RECT {
+                        left: scale(20),
+                        top: scale(y),
+                        bottom: scale(y + 49),
+                        right: scale(52),
+                    },
+                    symbol(action, &p.query.raw, app.source == Source::File),
+                    scale(22),
+                );
+            }
+            let text_right = if i < 9 {
+                let mut key = box_at(0, y + 15, y + 39);
+                key.left = rc.right - scale(70);
+                line(
+                    dc,
+                    key,
+                    scale(13),
+                    colors.muted,
+                    &format!("Alt+{}", i + 1),
+                    &[],
+                );
+                key.left - scale(8)
+            } else {
+                rc.right - scale(20)
+            };
             line(
                 dc,
-                box_at(66, y + 2, y + 27),
+                RECT {
+                    right: text_right,
+                    ..box_at(66, y + 2, y + 27)
+                },
                 scale(p.cfg.font),
                 crate::ui::colors().text,
                 &app.name,
                 &hit.marks,
             );
-            line(dc, box_at(66, y + 27, y + 49), scale((p.cfg.font-4).max(12)), crate::ui::colors().muted, &app.id, &[]);
+            line(
+                dc,
+                RECT {
+                    right: text_right,
+                    ..box_at(66, y + 27, y + 49)
+                },
+                scale((p.cfg.font - 4).max(12)),
+                crate::ui::colors().muted,
+                &app.id,
+                &[],
+            );
         }
     });
 }
@@ -545,14 +788,14 @@ impl Panel {
         if !self.error.is_empty() {
             return None;
         }
-        let row = self.rows_data[self.hits.get(n)?.index].clone();
+        let index = self.hits.get(n)?.index;
         if let Some(o) = &self.overlay {
             return o.actions.get(self.hits[n].index).cloned();
         }
         if !self.tools.is_empty() {
             return self.tools.get(self.hits[n].index).cloned();
         }
-        Some(Action::Open(row))
+        Some(Action::Open(self.rows_data[index].clone()))
     }
 }
 fn open(app: &App) -> bool {
@@ -626,7 +869,7 @@ unsafe fn execute(h: HWND, a: Option<Action>) {
         Some(Action::Restore(q)) => {
             PANEL.with_borrow_mut(|p| p.overlay = None);
             input(h, &q);
-            if q.ends_with(" ") || crate::worker::navigation(&q).is_some() {
+            if q == "@" || q.ends_with(" ") || crate::worker::navigation(&q).is_some() {
                 SendMessageW(GetDlgItem(h, 100), 0xb1, q.encode_utf16().count(), -1);
             }
         }
@@ -662,7 +905,7 @@ unsafe fn execute(h: HWND, a: Option<Action>) {
             if open(&app) {
                 PANEL.with_borrow_mut(|p| {
                     let q = p.overlay.as_ref().map_or(&p.query.raw, |o| &o.raw);
-                    p.records.record(q, &app.id)
+                    p.records.launched(q, &app.id, &app.name)
                 });
                 back(h);
                 ShowWindow(h, SW_HIDE);
@@ -679,14 +922,90 @@ unsafe fn execute(h: HWND, a: Option<Action>) {
     }
     refresh(h)
 }
-pub unsafe fn click(h: HWND, b: isize) {
-    let y = (b >> 16) as i16 as i32 * 96 / GetDpiForWindow(h) as i32;
-    if (60..560).contains(&y) {
-        execute(
-            h,
-            PANEL.with_borrow(|p| p.action(p.top + (y as usize - 60) / 50)),
-        )
+impl Panel {
+    fn row_at(&self, y: i32) -> Option<usize> {
+        if y < 60 || !self.error.is_empty() {
+            return None;
+        }
+        let row = (y as usize - 60) / 50;
+        (row < self.cfg.rows && self.top + row < self.hits.len()).then_some(self.top + row)
     }
+    fn wheel(&mut self, delta: i32) -> bool {
+        self.wheel_delta += delta;
+        let steps = self.wheel_delta / 120;
+        self.wheel_delta %= 120;
+        if steps == 0 || self.hits.is_empty() {
+            return false;
+        }
+        let old = (self.selected, self.top);
+        if self.hits.len() <= self.cfg.rows {
+            self.navigate(-steps as isize)
+        } else {
+            let offset = self.selected.saturating_sub(self.top);
+            self.top = self
+                .top
+                .saturating_add_signed(-steps as isize)
+                .min(self.hits.len() - self.cfg.rows);
+            self.selected = self.top + offset;
+            self.locked = true;
+        }
+        old != (self.selected, self.top)
+    }
+}
+unsafe fn mouse_y(h: HWND, b: isize) -> i32 {
+    (b >> 16) as i16 as i32 * 96 / GetDpiForWindow(h) as i32
+}
+pub unsafe fn pointer(h: HWND, b: isize) {
+    let changed = PANEL.with_borrow_mut(|p| {
+        if p.pointer.replace(b) == Some(b) {
+            return false;
+        }
+        let Some(i) = p.row_at(mouse_y(h, b)) else {
+            return false;
+        };
+        if i == p.selected {
+            return false;
+        }
+        p.selected = i;
+        p.locked = true;
+        true
+    });
+    if changed {
+        InvalidateRect(h, std::ptr::null(), 1);
+    }
+}
+pub unsafe fn wheel(h: HWND, a: usize) {
+    if PANEL.with_borrow_mut(|p| p.wheel((a >> 16) as i16 as i32)) {
+        InvalidateRect(h, std::ptr::null(), 1);
+    }
+}
+pub unsafe fn click(h: HWND, b: isize) {
+    let action = PANEL.with_borrow(|p| p.action(p.row_at(mouse_y(h, b))?));
+    if action.is_some() {
+        execute(h, action)
+    }
+}
+#[test]
+fn mouse_rows() {
+    let mut p = Panel::default();
+    p.cfg.rows = 3;
+    p.hits = (0..6)
+        .map(|index| Hit {
+            index,
+            score: 0,
+            marks: vec![],
+        })
+        .collect();
+    assert_eq!(p.row_at(59), None);
+    assert_eq!(p.row_at(60), Some(0));
+    assert_eq!(p.row_at(210), None);
+    assert!(!p.wheel(-60));
+    assert!(p.wheel(-60));
+    assert_eq!(p.row_at(60), Some(1));
+    p.wheel(-1200);
+    assert_eq!(p.row_at(209), Some(5));
+    p.wheel(1200);
+    assert_eq!(p.top, 0);
 }
 pub unsafe fn key(h: HWND, key: u16, alt: bool) -> bool {
     if !alt && GetKeyState(VK_CONTROL as i32) < 0 && matches!(key, VK_RIGHT | VK_UP) {
@@ -738,7 +1057,12 @@ pub unsafe fn key(h: HWND, key: u16, alt: bool) -> bool {
         return true;
     }
     if !alt && key == VK_F6 {
-        PANEL.with_borrow_mut(|p| p.records.toggle());
+        PANEL.with_borrow_mut(|p| {
+            p.records.toggle();
+            if p.query.raw.trim().is_empty() {
+                p.search()
+            }
+        });
         refresh(h);
         return true;
     }
@@ -828,6 +1152,21 @@ fn local_routes() {
     assert!(matches!(p.action(0), Some(Action::Open(_))));
 }
 #[test]
+fn home_order() {
+    let mut p = Panel::default();
+    p.records.launched("a", "A", "First");
+    p.records.launched("", "B", "Last");
+    p.records.favorite("A".into(), "First".into());
+    p.search();
+    assert_eq!(p.hits.len(), 2);
+    assert_eq!(p.rows_data[0].name, "Last");
+    assert_eq!(p.records.recent, ["a"]);
+    p.records.toggle();
+    p.search();
+    assert_eq!(p.hits.len(), 1);
+    assert_eq!(p.rows_data[0].name, "First");
+}
+#[test]
 fn favorites_search() {
     let mut p = Panel::default();
     p.records.favorite("demo".into(), "我的工具".into());
@@ -882,7 +1221,11 @@ fn launch_fixtures() {
     ))
 }
 pub fn cancel() {
-    PANEL.with_borrow_mut(|p| p.query.seq += 1)
+    PANEL.with_borrow_mut(|p| {
+        p.query.seq += 1;
+        p.wheel_delta = 0;
+        p.pointer = None;
+    })
 }
 #[test]
 fn mixed_order() {
@@ -962,11 +1305,7 @@ pub unsafe fn menu(h: HWND, mouse: Option<isize>) {
             return None;
         }
         let n = if let Some(b) = mouse {
-            let y = (b >> 16) as i16 as i32 * 96 / GetDpiForWindow(h) as i32;
-            if !(60..560).contains(&y) {
-                return None;
-            }
-            p.top + (y as usize - 60) / 50
+            p.row_at(mouse_y(h, b))?
         } else {
             p.selected
         };

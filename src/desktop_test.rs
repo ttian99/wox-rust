@@ -91,3 +91,90 @@ fn stability() {
         panel::shutdown();
     }
 }
+
+// Render only test-owned windows. Optional BMPs help review layout without a live profile.
+pub(crate) unsafe fn snapshot(h: HWND, name: &str) {
+    let mut rect = zeroed();
+    GetWindowRect(h, &mut rect);
+    let (w, height) = (rect.right - rect.left, rect.bottom - rect.top);
+    assert!(w > 0 && height > 0);
+    let capture = std::env::var_os("WOX_RENDER_TEST").is_some();
+    if capture {
+        SetWindowPos(
+            h,
+            null_mut(),
+            -30000,
+            -30000,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
+        UpdateWindow(h);
+    }
+    let mut info: BITMAPINFO = zeroed();
+    info.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as _;
+    info.bmiHeader.biWidth = w;
+    info.bmiHeader.biHeight = height;
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    let dc = CreateCompatibleDC(null_mut());
+    let mut bits = null_mut();
+    let bmp = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+    assert!(!bmp.is_null());
+    let old = SelectObject(dc, bmp);
+    SendMessageW(
+        h,
+        WM_PRINT,
+        dc as _,
+        (PRF_NONCLIENT | PRF_CLIENT | PRF_CHILDREN | PRF_ERASEBKGND) as _,
+    );
+    GdiFlush();
+    let data = std::slice::from_raw_parts(bits.cast::<u8>(), (w * height * 4) as usize);
+    assert!(data.chunks_exact(4).any(|p| p[..3] != data[..3]));
+    if capture {
+        let mut bytes = vec![66, 77];
+        for v in [
+            54 + data.len() as u32,
+            0,
+            54,
+            40,
+            w as u32,
+            height as u32,
+            0x00200001,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ] {
+            bytes.extend(v.to_le_bytes())
+        }
+        bytes.extend(data);
+        std::fs::write(format!("target/{name}.bmp"), bytes).unwrap();
+    }
+    SelectObject(dc, old);
+    DeleteObject(bmp);
+    DeleteDC(dc);
+}
+
+#[test]
+fn launcher_render() {
+    unsafe {
+        let (h, edit) = create_window();
+        SetWindowPos(h, null_mut(), 0, 0, 800, 146, SWP_NOACTIVATE | SWP_NOZORDER);
+        SetWindowTextW(edit, w!(":sys"));
+        assert_eq!(bench::status().2, 8);
+        SendMessageW(
+            h,
+            WM_MOUSEMOVE,
+            0,
+            ((135 * GetDpiForWindow(h) as isize / 96) << 16) + 30,
+        );
+        SendMessageW(h, WM_MOUSEWHEEL, ((-120i16 as u16) as usize) << 16, 0);
+        snapshot(h, "launcher");
+        SetWindowTextW(edit, w!(":"));
+        snapshot(h, "commands");
+        DestroyWindow(h);
+    }
+}

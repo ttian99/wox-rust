@@ -112,6 +112,22 @@ unsafe fn position(h: HWND, monitor: HMONITOR, flags: u32) {
     let (left, top, width) = layout(r, x as i32, height, crate::panel::config().0.width);
     SetWindowPos(h, HWND_TOPMOST, left, top, width, height, flags);
 }
+pub unsafe fn app_icon(size: i32) -> HICON {
+    LoadImageW(
+        GetModuleHandleW(null()),
+        101usize as _,
+        IMAGE_ICON,
+        size,
+        size,
+        LR_SHARED,
+    )
+}
+#[test]
+fn embedded_icons() {
+    for size in [16, 20, 24, 32, 48, 64] {
+        assert!(!unsafe { app_icon(size) }.is_null());
+    }
+}
 unsafe fn tray(h: HWND, action: u32) -> bool {
     let mut data: NOTIFYICONDATAW = zeroed();
     data.cbSize = size_of::<NOTIFYICONDATAW>() as _;
@@ -119,7 +135,7 @@ unsafe fn tray(h: HWND, action: u32) -> bool {
     data.uID = 1;
     data.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     data.uCallbackMessage = TRAY;
-    data.hIcon = LoadIconW(null_mut(), IDI_APPLICATION);
+    data.hIcon = app_icon(GetSystemMetrics(SM_CXSMICON));
     for (dst, c) in data
         .szTip
         .iter_mut()
@@ -129,10 +145,40 @@ unsafe fn tray(h: HWND, action: u32) -> bool {
     }
     Shell_NotifyIconW(action, &data) != 0
 }
+unsafe fn paint_buffered(h: HWND, target: HDC) {
+    let mut r = zeroed();
+    GetClientRect(h, &mut r);
+    if r.right <= 0 || r.bottom <= 0 {
+        return;
+    }
+    let mem = CreateCompatibleDC(target);
+    let bitmap = CreateCompatibleBitmap(target, r.right, r.bottom);
+    let prev = if mem.is_null() || bitmap.is_null() {
+        null_mut()
+    } else {
+        SelectObject(mem, bitmap)
+    };
+    let dc = if prev.is_null() { target } else { mem };
+    SetDCBrushColor(dc, colors().bg);
+    FillRect(dc, &r, GetStockObject(DC_BRUSH));
+    crate::panel::paint(h, dc);
+    if !prev.is_null() {
+        BitBlt(target, 0, 0, r.right, r.bottom, mem, 0, 0, SRCCOPY);
+        SelectObject(mem, prev);
+    }
+    if !bitmap.is_null() {
+        DeleteObject(bitmap);
+    }
+    if !mem.is_null() {
+        DeleteDC(mem);
+    }
+}
 unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
     match m {
         WM_SHOWWINDOW if a == 0 => crate::panel::cancel(),
         WM_CLIPBOARDUPDATE => crate::panel::clip_update(h),
+        WM_MOUSEMOVE => crate::panel::pointer(h, b),
+        WM_MOUSEWHEEL => crate::panel::wheel(h, a),
         WM_RBUTTONUP => crate::panel::menu(h, Some(b)),
         WM_LBUTTONUP => crate::panel::click(h, b),
         crate::panel::READY => crate::panel::ready(h),
@@ -167,14 +213,27 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
             let margin = 18 * d / 96;
             MoveWindow(
                 GetDlgItem(h, EDIT),
-                margin,
-                margin,
-                r.right - 2 * margin,
-                42 * d / 96,
+                60 * d / 96,
+                14 * d / 96,
+                r.right - margin - 60 * d / 96,
+                38 * d / 96,
                 1,
             );
+            let size = -(crate::panel::edit_size() + 9) * d / 96;
+            let old = GetWindowLongPtrW(h, GWLP_USERDATA);
+            let mut desc: LOGFONTW = zeroed();
+            if old != 0
+                && GetObjectW(
+                    old as _,
+                    size_of::<LOGFONTW>() as _,
+                    (&mut desc as *mut LOGFONTW).cast(),
+                ) != 0
+                && desc.lfHeight == size
+            {
+                return 0;
+            }
             let font = CreateFontW(
-                -(crate::panel::config().0.font + 9) * d / 96,
+                size,
                 0,
                 0,
                 0,
@@ -195,18 +254,15 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
                 DeleteObject(prev as _);
             }
         }
+        WM_PRINTCLIENT => {
+            paint_buffered(h, a as _);
+        }
         WM_SETTINGCHANGE | WM_THEMECHANGED => {
             update_theme();
             InvalidateRect(h, null(), 1);
             InvalidateRect(GetDlgItem(h, EDIT), null(), 1);
         }
-        WM_ERASEBKGND => {
-            let mut r = zeroed();
-            GetClientRect(h, &mut r);
-            SetDCBrushColor(a as _, colors().bg);
-            FillRect(a as _, &r, GetStockObject(DC_BRUSH));
-            return 1;
-        }
+        WM_ERASEBKGND => return 1,
         WM_CTLCOLOREDIT => {
             SetTextColor(a as _, colors().text);
             SetBkColor(a as _, colors().bg);
@@ -216,7 +272,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
         WM_PAINT => {
             let mut ps: PAINTSTRUCT = zeroed();
             let dc = BeginPaint(h, &mut ps);
-            crate::panel::paint(h, dc);
+            paint_buffered(h, dc);
             EndPaint(h, &ps);
         }
         TRAY if b as u32 == WM_LBUTTONUP => show(h),
@@ -306,6 +362,10 @@ pub fn run() {
             if crate::settings::dialog(&msg) {
                 continue;
             }
+            if msg.hwnd == edit && msg.message == WM_MOUSEWHEEL {
+                crate::panel::wheel(h, msg.wParam);
+                continue;
+            }
             if msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE as usize && !composing(edit) {
                 if !crate::panel::back(h) {
                     ShowWindow(h, SW_HIDE);
@@ -332,6 +392,7 @@ unsafe fn create_window() -> (HWND, HWND) {
     let instance = GetModuleHandleW(null());
     let brush = null_mut();
     let wc = WNDCLASSW {
+        hIcon: app_icon(GetSystemMetrics(SM_CXICON)),
         style: CS_DROPSHADOW,
         lpfnWndProc: Some(proc),
         hInstance: instance,
@@ -437,4 +498,4 @@ fn monitors() {
 }
 #[cfg(test)]
 #[path = "desktop_test.rs"]
-mod desktop_test;
+pub(crate) mod desktop_test;

@@ -6,6 +6,7 @@ use std::{
 };
 #[derive(Default)]
 pub struct Records {
+    pub launches: Vec<(String, String)>,
     pub recent: Vec<String>,
     pub counts: HashMap<String, i32>,
     pub favorites: std::collections::BTreeMap<String, String>,
@@ -14,7 +15,7 @@ pub struct Records {
     writer: Option<(Sender<Change>, thread::JoinHandle<()>)>,
 }
 enum Change {
-    Use(String, String),
+    Use(String, String, String),
     Favorite(String, Option<String>),
     Pin(String, Option<String>),
     Disable(bool),
@@ -23,6 +24,7 @@ enum Change {
 fn migrate(db: &Connection) -> Result<()> {
     db.execute_batch(
         "PRAGMA busy_timeout=2000; BEGIN;
+CREATE TABLE IF NOT EXISTS launches(n INTEGER PRIMARY KEY,id TEXT UNIQUE,name TEXT);
 CREATE TABLE IF NOT EXISTS history(n INTEGER PRIMARY KEY,q TEXT UNIQUE);
 CREATE TABLE IF NOT EXISTS counts(id TEXT PRIMARY KEY,n INTEGER);
 CREATE TABLE IF NOT EXISTS favorites(id TEXT PRIMARY KEY,name TEXT);
@@ -34,9 +36,16 @@ PRAGMA user_version=1;COMMIT;",
 fn apply(db: &mut Connection, c: Change) -> Result<()> {
     let t = db.transaction()?;
     match c {
-        Change::Use(q, id) => {
-            t.execute("INSERT OR REPLACE INTO history(q) VALUES(?)", [q])?;
-            t.execute("DELETE FROM history WHERE n NOT IN (SELECT n FROM history ORDER BY n DESC LIMIT 200)",[])?;
+        Change::Use(q, id, name) => {
+            t.execute(
+                "INSERT OR REPLACE INTO launches(id,name) VALUES(?,?)",
+                params![id, name],
+            )?;
+            t.execute("DELETE FROM launches WHERE n NOT IN (SELECT n FROM launches ORDER BY n DESC LIMIT 20)",[])?;
+            if !q.is_empty() {
+                t.execute("INSERT OR REPLACE INTO history(q) VALUES(?)", [q])?;
+                t.execute("DELETE FROM history WHERE n NOT IN (SELECT n FROM history ORDER BY n DESC LIMIT 200)",[])?;
+            }
             t.execute(
                 "INSERT INTO counts VALUES(?,1) ON CONFLICT(id) DO UPDATE SET n=n+1",
                 [id],
@@ -63,7 +72,9 @@ fn apply(db: &mut Connection, c: Change) -> Result<()> {
                 [v],
             )?;
         }
-        Change::Clear => t.execute_batch("DELETE FROM history;DELETE FROM counts;")?,
+        Change::Clear => {
+            t.execute_batch("DELETE FROM history;DELETE FROM counts;DELETE FROM launches;")?
+        }
     }
     t.commit()
 }
@@ -78,6 +89,10 @@ fn private(q: &str) -> bool {
 impl Records {
     pub fn load(db: Connection) -> Result<Self> {
         migrate(&db)?;
+        let launches = db
+            .prepare("SELECT id,name FROM launches ORDER BY n DESC LIMIT 20")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_>>()?;
         let recent = db
             .prepare("SELECT q FROM history ORDER BY n DESC LIMIT 200")?
             .query_map([], |r| r.get(0))?
@@ -109,6 +124,7 @@ impl Records {
             }
         });
         Ok(Self {
+            launches,
             recent,
             counts,
             favorites,
@@ -122,22 +138,33 @@ impl Records {
             let _ = tx.send(c);
         }
     }
+    #[cfg(test)]
     pub fn record(&mut self, q: &str, id: &str) {
-        if self.disabled || private(q) {
+        self.launched(q, id, id)
+    }
+    pub fn launched(&mut self, q: &str, id: &str, name: &str) {
+        if self.disabled || (!q.trim().is_empty() && private(q)) {
             return;
         }
         let q = q.trim().to_owned();
-        self.recent.retain(|x| *x != q);
-        self.recent.insert(0, q.clone());
-        self.recent.truncate(200);
+        self.launches
+            .retain(|(path, _)| !path.eq_ignore_ascii_case(id));
+        self.launches.insert(0, (id.into(), name.into()));
+        self.launches.truncate(20);
+        if !q.is_empty() {
+            self.recent.retain(|x| *x != q);
+            self.recent.insert(0, q.clone());
+            self.recent.truncate(200);
+        }
         *self.counts.entry(id.into()).or_default() += 1;
-        self.send(Change::Use(q, id.into()))
+        self.send(Change::Use(q, id.into(), name.into()))
     }
     pub fn toggle(&mut self) {
         self.disabled = !self.disabled;
         self.send(Change::Disable(self.disabled))
     }
     pub fn clear(&mut self) {
+        self.launches.clear();
         self.recent.clear();
         self.counts.clear();
         self.send(Change::Clear)
@@ -188,6 +215,7 @@ fn restart() {
     {
         let mut r = load();
         assert_eq!(r.favorites["id"], "测试");
+        assert_eq!(r.launches[0].0, "id");
         assert!(r.disabled);
         assert_eq!(r.recent, ["ok"]);
         assert_eq!(r.counts["id"], 1);
@@ -198,6 +226,7 @@ fn restart() {
     {
         let r = load();
         assert_eq!(r.favorites["id"], "测试");
+        assert!(r.launches.is_empty());
         assert!(r.recent.is_empty() && r.counts.is_empty() && r.pins.is_empty())
     }
     std::fs::remove_file(path).unwrap()
