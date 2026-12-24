@@ -16,6 +16,7 @@ struct Panel {
     wheel_delta: i32,
     clips: crate::clips::History,
     cfg: crate::config::Config,
+    external: Vec<crate::tools::Row>,
     tools: Vec<Action>,
     overlay: Option<Overlay>,
     records: crate::records::Records,
@@ -153,7 +154,39 @@ impl Panel {
         }
         self.tools.clear();
         let q = self.query.raw.trim();
-        let rows = if q.is_empty() {
+        let rows = if let Some(term) = q.strip_prefix(":plug") {
+            if self.external.is_empty() {
+                crate::plugins::rows(&self.cfg.plugins, term)
+            } else {
+                self.external.clone()
+            }
+        } else if q.starts_with(":dir") {
+            if self.external.is_empty() {
+                vec![(
+                    "读取常用目录 / Loading folders…".into(),
+                    "cd @work".into(),
+                    Action::Ignore,
+                )]
+            } else {
+                self.external.clone()
+            }
+        } else if q.starts_with(":bm") {
+            if !self.cfg.links {
+                vec![(
+                    "链接已关闭 / Links disabled".into(),
+                    "F1".into(),
+                    Action::Ignore,
+                )]
+            } else if self.external.is_empty() {
+                vec![(
+                    "读取书签 / Loading bookmarks…".into(),
+                    "Chrome · Edge".into(),
+                    Action::Ignore,
+                )]
+            } else {
+                self.external.clone()
+            }
+        } else if q.is_empty() {
             self.home_rows()
         } else if let Some(filter) = q.strip_prefix(":clip") {
             self.clips.rows(filter, self.cfg.clips)
@@ -369,6 +402,7 @@ pub unsafe fn changed(h: HWND) {
     PANEL.with_borrow_mut(|p| {
         p.error.clear();
         p.files.clear();
+        p.external.clear();
         p.locked = false;
         p.offline = false;
         let mut query = String::from_utf16_lossy(&s[..n as usize]);
@@ -376,11 +410,20 @@ pub unsafe fn changed(h: HWND) {
         if p.overlay.is_none() && query.trim_start().starts_with('：') {
             query = query.replacen('：', ":", 1);
         }
+        if p.overlay.is_none() {
+            if let Some(path) =
+                crate::worker::navigation(&query).and_then(|s| crate::tools::expand_path(s, &p.cfg))
+            {
+                query = format!("cd {path}")
+            }
+        }
         p.query.update(&query, &[]);
         let navigating = crate::worker::navigation(&p.query.raw).is_some() && p.overlay.is_none();
         p.pending = navigating;
         p.search();
         p.pending = navigating
+            || (p.overlay.is_none() && p.query.raw.trim().starts_with(":dir"))
+            || (p.overlay.is_none() && p.cfg.links && p.query.raw.trim().starts_with(":bm"))
             || p.cfg.files
                 && p.tools.is_empty()
                 && p.overlay.is_none()
@@ -402,6 +445,13 @@ pub unsafe fn ready(h: HWND) {
         while let Some(event) = p.worker.as_ref().and_then(|w| w.rx.try_recv().ok()) {
             dirty = true;
             match event {
+                Event::Rows(seq, rows) => {
+                    if p.query.current(seq) && p.overlay.is_none() {
+                        p.pending = false;
+                        p.external = rows;
+                        p.search();
+                    }
+                }
                 Event::Files(seq, result) => p.accept(seq, result),
                 Event::Icon(id, i) => p.worker.as_mut().unwrap().insert(id, i),
                 Event::Done(ok) => {
@@ -620,6 +670,8 @@ fn symbol(action: Option<&Action>, q: &str, file: bool) -> u16 {
             ":file" => 0xe71c,
             ":win" => 0xe7f4,
             ":set" => 0xe713,
+            ":dir" => 0xe8b7,
+            ":bm" => 0xe734,
             ":sys" => 0xe713,
             _ => 0xe71d,
         },
@@ -955,6 +1007,23 @@ unsafe fn execute(h: HWND, a: Option<Action>) {
                 failure()
             }
         }
+        Some(Action::Plugin(path, query)) => PANEL.with_borrow_mut(|p| {
+            let sent = p
+                .worker
+                .as_ref()
+                .is_some_and(|w| w.plugins.try_send((p.query.seq, path, query)).is_ok());
+            p.external = vec![(
+                if sent {
+                    "运行中 / Running…"
+                } else {
+                    "插件忙，请重试 / Busy"
+                }
+                .into(),
+                ":plug".into(),
+                Action::Ignore,
+            )];
+            p.search();
+        }),
         Some(Action::Settings) => {
             PostMessageW(h, WM_APP + 3, 0, 0);
         }
@@ -993,6 +1062,15 @@ unsafe fn execute(h: HWND, a: Option<Action>) {
             input(h, &q);
             if q == "@" || q.ends_with(" ") || crate::worker::navigation(&q).is_some() {
                 SendMessageW(GetDlgItem(h, 100), 0xb1, q.encode_utf16().count(), -1);
+            }
+        }
+        Some(Action::ClipEdit(text, remove)) => {
+            let ok = PANEL.with_borrow_mut(|p| p.clips.edit(&text, remove));
+            if !back(h) {
+                PANEL.with_borrow_mut(|p| p.search())
+            }
+            if !ok {
+                PANEL.with_borrow_mut(|p| p.error = "收藏已满或记录已变化 / Full or expired".into())
             }
         }
         Some(Action::Favorite(app)) => {
@@ -1156,6 +1234,19 @@ fn mouse_rows() {
     assert_eq!(p.top, 0);
 }
 pub unsafe fn key(h: HWND, key: u16, alt: bool) -> bool {
+    if !alt && GetKeyState(VK_CONTROL as i32) < 0 && matches!(key, VK_D | VK_DELETE) {
+        let clip = PANEL.with_borrow(|p| {
+            if p.overlay.is_none() && p.query.raw.trim_start().starts_with(":clip") {
+                p.action(p.selected)
+            } else {
+                None
+            }
+        });
+        if let Some(Action::Text(s)) = clip {
+            execute(h, Some(Action::ClipEdit(s, key == VK_DELETE)));
+            return true;
+        }
+    }
     if !alt && GetKeyState(VK_CONTROL as i32) < 0 && matches!(key, VK_RIGHT | VK_UP) {
         let next = PANEL.with_borrow(|p| {
             if p.overlay.is_some() {
@@ -1483,6 +1574,36 @@ pub unsafe fn menu(h: HWND, mouse: Option<isize>) {
         } else {
             p.selected
         };
+        if p.query.raw.trim_start().starts_with(":clip") {
+            let Action::Text(s) = p.action(n)? else {
+                return None;
+            };
+            let label = if p.clips.starred(&s) {
+                "取消收藏 / Unstar"
+            } else {
+                "收藏 / Star"
+            };
+            let entries = ["复制 / Copy", label, "删除 / Delete"]
+                .into_iter()
+                .map(|name| App {
+                    name: name.into(),
+                    id: "剪贴板 / Clipboard".into(),
+                    source: Source::File,
+                    alias: String::new(),
+                })
+                .collect();
+            return Some(Overlay {
+                files: vec![],
+                raw: p.query.raw.clone(),
+                selected: String::new(),
+                entries,
+                actions: vec![
+                    Action::Text(s.clone()),
+                    Action::ClipEdit(s.clone(), false),
+                    Action::ClipEdit(s, true),
+                ],
+            });
+        }
         if let Action::Cmd(cmd, false) = p.action(n)? {
             let entries = ["运行 / Run", "以管理员身份运行 / Run as administrator"]
                 .into_iter()

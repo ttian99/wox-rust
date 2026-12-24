@@ -1,13 +1,17 @@
 #![windows_subsystem = "windows"]
+mod bookmarks;
 mod clips;
 mod core;
 mod filters;
 mod platform;
+mod plugins;
 mod program;
 mod providers;
 mod storage;
 mod switcher;
+mod text_tools;
 mod ui;
+mod units;
 fn main() {
     let option = std::env::args().nth(1);
     let code = match option.as_deref() {

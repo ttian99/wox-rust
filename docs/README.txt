@@ -1,4 +1,4 @@
-Wox Rust 标准版 0.6.1 · Windows x64
+Wox Rust 标准版 0.7.0 · Windows x64
 ====================================
 解压到固定目录，保留 Everything64.dll 和程序在同一目录。退出此前的 Rust 实例，双击 wox-rust.exe。程序驻留托盘。文件混搜需要另行安装并运行 Everything，缺少它仍可搜索程序。本版本未签名。
 
@@ -22,7 +22,7 @@ Wox Rust 标准版 0.6.1 · Windows x64
   settings / reindex / exit    设置 / 重建索引 / 退出
 
 设置和迁移
-  每行一个搜索模板，例如 doc https://docs.rs/releases/search?query={q}
+  F1 → 网页模板，填写关键词和含 {q} 的网址，添加或更新后保存。例如 doc 和 https://docs.rs/releases/search?query={q}
   导入入口分别读取 Wox 1.4 基础设置和搜索模板。先预览，再编辑，保存才生效。
   同名模板保留新版值，导入不会替换原版热键、自启、历史或管理员权限。
   如需使用 Alt + Space，先释放原版绑定，再在新版设置中修改。
@@ -79,3 +79,13 @@ P5 搜索与启动
   Ctrl+O 或右键       对 EXE 或指向 EXE 的快捷方式选择“以管理员身份运行”，由 Windows 处理授权。仅运行可信目标。
                      选择“附加启动参数”进入独立输入框，例如 --profile "Work Space"。回车以普通权限启动，Esc 返回。保留快捷方式原参数，按原文追加输入，参数不写入查询历史。
   索引更新            启动时加载本地缓存，后台校验。此后每次扫描完成约 3 分钟后复查开始菜单、注册表、打包应用和自定义目录，F5 可提前刷新。
+
+0.7.0 新功能
+  :bm 关键词         按需搜索本机 Chrome 和 Edge 书签，缓存约一分钟，需开启链接搜索。
+  :dir              列出快捷命令中的目录。F1 → 快捷命令添加 work 目录后可用 cd @work 浏览或 @work\src 打开子目录。
+  :clip *           查看收藏。剪贴板列表按 Ctrl+D 切换收藏，Ctrl+Delete 删除。收藏也随 F8、关闭功能或退出清空。
+  :calc sqrt(9)+2^3 科学计算，三角函数使用弧度。
+  :unit 1 km to m   换算长度、质量、温度、时间和容量。
+  :text             选择 uuid、time、b64、un64、url、unurl。例子有 :text time 1700000000 和 :text b64 你好。
+  :plug echo 你好    F1 → 插件添加并启用可信 EXE 后，回车运行，选中结果回车复制。默认无插件，配置不随导出迁移。
+                     插件以当前用户权限运行，无沙箱。等待上限 3 秒，输出上限 64 KiB。开发协议见仓库 docs/plugins.md。

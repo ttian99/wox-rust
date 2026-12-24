@@ -21,6 +21,40 @@ impl Expr<'_> {
                 return Err("缺少右括号");
             }
             n
+        } else if self.0.starts_with(|c: char| c.is_ascii_alphabetic()) {
+            let end = self
+                .0
+                .find(|c: char| !c.is_ascii_alphanumeric())
+                .unwrap_or(self.0.len());
+            let (name, rest) = self.0.split_at(end);
+            self.0 = rest;
+            match name {
+                "pi" => std::f64::consts::PI,
+                "e" => std::f64::consts::E,
+                _ => {
+                    if !self.take('(') {
+                        return Err("函数需要括号");
+                    }
+                    let value = self.parse(0, depth + 1)?;
+                    if !self.take(')') {
+                        return Err("缺少右括号");
+                    }
+                    match name {
+                        "sin" => value.sin(),
+                        "cos" => value.cos(),
+                        "tan" => value.tan(),
+                        "sqrt" => value.sqrt(),
+                        "abs" => value.abs(),
+                        "ln" => value.ln(),
+                        "log" | "log10" => value.log10(),
+                        "exp" => value.exp(),
+                        "round" => value.round(),
+                        "floor" => value.floor(),
+                        "ceil" => value.ceil(),
+                        _ => return Err("未知函数"),
+                    }
+                }
+            }
         } else if self.take('-') {
             -self.parse(3, depth + 1)?
         } else if self.take('+') {
@@ -41,17 +75,19 @@ impl Expr<'_> {
             let power = match op {
                 '+' | '-' => 1,
                 '*' | '/' => 2,
+                '^' => 3,
                 _ => break,
             };
             if power < min {
                 break;
             }
             self.0 = &self.0[1..];
-            let y = self.parse(power + 1, depth + 1)?;
+            let y = self.parse(if op == '^' { power } else { power + 1 }, depth + 1)?;
             x = match op {
                 '+' => x + y,
                 '-' => x - y,
                 '*' => x * y,
+                '^' => x.powf(y),
                 _ if y == 0. => return Err("不能除以零"),
                 _ => x / y,
             };
@@ -229,11 +265,59 @@ fn settings_routes() {
     ));
     assert!(matches!(route("settings", &cfg)[0].2, Action::Settings));
 }
+pub fn expand_path(raw: &str, cfg: &crate::config::Config) -> Option<String> {
+    let raw = raw.strip_prefix('@')?;
+    let (key, tail) = raw.split_once(['\\', '/']).unwrap_or((raw, ""));
+    let aliases = aliases(&cfg.aliases).ok()?;
+    let root = std::path::Path::new(aliases.get(&key.to_lowercase())?);
+    if !root.is_absolute() || tail.contains(':') || tail.starts_with(['\\', '/']) {
+        return None;
+    }
+    Some(root.join(tail).display().to_string())
+}
+pub fn directories(cfg: &crate::config::Config, term: &str) -> Vec<Row> {
+    let mut rows = Vec::new();
+    let term = term.trim().to_lowercase();
+    for (key, path) in aliases(&cfg.aliases).unwrap_or_default() {
+        let root = std::path::Path::new(path);
+        if root.is_absolute()
+            && (key.contains(&term) || path.to_lowercase().contains(&term))
+            && root.is_dir()
+        {
+            rows.push((
+                format!("@{key}"),
+                path.into(),
+                Action::Restore(format!("cd {path}")),
+            ));
+        }
+    }
+    if rows.is_empty() {
+        rows.push((
+            "F1 · 快捷命令 → 选择目录 / Add folder alias".into(),
+            "cd @work".into(),
+            Action::Ignore,
+        ))
+    }
+    rows
+}
+#[test]
+fn folder_alias() {
+    let mut cfg = crate::config::Config::default();
+    let root = std::env::current_dir().unwrap();
+    cfg.aliases = format!("work {}\nweb https://example.org", root.display());
+    assert_eq!(
+        expand_path(r"@Work\src", &cfg).unwrap(),
+        root.join("src").display().to_string()
+    );
+    assert_eq!(expand_path("@web", &cfg), None);
+    assert!(matches!(directories(&cfg, "work")[0].2, Action::Restore(_)));
+}
 pub fn route(raw: &str, cfg: &crate::config::Config) -> Vec<Row> {
     let q = raw.trim();
     if q == ":" {
         return [
             ("@", "快捷命令 / Aliases"),
+            (":dir ", "常用目录 / Folder aliases"),
             ("cd ", "目录导航 / Folders"),
             ("b ", "收藏 / Favorites"),
             ("b * ", "常用程序 / Frequent"),
@@ -241,11 +325,44 @@ pub fn route(raw: &str, cfg: &crate::config::Config) -> Vec<Row> {
             (":file ", "文件过滤 / File filters"),
             (":win ", "窗口切换 / Windows"),
             (":set ", "Windows 设置 / Settings"),
+            (":bm ", "浏览器书签 / Bookmarks"),
+            (":calc ", "科学计算 / Calculator"),
+            (":unit ", "单位换算 / Units"),
+            (":text ", "文本工具 / Text"),
+            (":plug ", "外部插件 / Plugins"),
             (":sys ", "系统工具 / System"),
         ]
         .into_iter()
         .map(|(prefix, name)| (name.into(), prefix.into(), Action::Restore(prefix.into())))
         .collect();
+    }
+    if let Some(term) = raw.trim_start().strip_prefix(":text") {
+        return crate::text_tools::rows(term);
+    }
+    if q.starts_with(":unit") || q.starts_with(":calc") {
+        if !cfg.calculator {
+            return vec![(
+                "计算器已关闭 / Calculator disabled".into(),
+                "F1".into(),
+                Action::Ignore,
+            )];
+        }
+        if let Some(term) = q.strip_prefix(":unit") {
+            return crate::units::rows(term);
+        }
+        let expr = q.trim_start_matches(":calc").trim();
+        return vec![match calc(expr) {
+            Ok(n) => (
+                n.clone(),
+                "Enter 复制 · 三角函数使用弧度 / Radians".into(),
+                Action::Text(n),
+            ),
+            Err(msg) => (
+                msg.into(),
+                ":calc sqrt(9)+2^3   ·   sin(pi/2)   ·   log(100)".into(),
+                Action::Ignore,
+            ),
+        }];
     }
     if let Some(term) = q.strip_prefix(":set") {
         return settings_pages(term);
@@ -272,6 +389,20 @@ pub fn route(raw: &str, cfg: &crate::config::Config) -> Vec<Row> {
     }
     if let Some(filter) = q.strip_prefix(":sys") {
         return system(filter);
+    }
+    if q.starts_with('@') && q.contains(['\\', '/']) {
+        if let Some(id) = expand_path(q, cfg) {
+            return vec![(
+                q.into(),
+                id.clone(),
+                Action::Open(crate::core::App {
+                    name: q.into(),
+                    id,
+                    alias: String::new(),
+                    source: crate::core::Source::File,
+                }),
+            )];
+        }
     }
     if let Some(filter) = q.strip_prefix('@') {
         let filter = filter.to_lowercase();
@@ -407,10 +538,10 @@ pub fn route(raw: &str, cfg: &crate::config::Config) -> Vec<Row> {
         }];
     }
     if cfg.calculator
-        && q.contains(['+', '-', '*', '/', '(', ')'])
+        && q.contains(['+', '-', '*', '/', '(', ')', '^'])
         && q.bytes().any(|c| c.is_ascii_digit())
         && q.chars()
-            .all(|c| c.is_ascii_digit() || " .+-*/()".contains(c))
+            .all(|c| c.is_ascii_digit() || " .+-*/()^".contains(c))
     {
         return vec![match calc(q) {
             Ok(n) => (
@@ -436,6 +567,10 @@ fn calculator() {
     for q in ["1/0", "1+", "(1+2", "1..2*3"] {
         assert!(calc(q).is_err())
     }
+    assert_eq!(calc("2^3^2").unwrap(), "512");
+    assert_eq!(calc("-2^2+sqrt(9)+sin(pi/2)").unwrap(), "0");
+    assert!(calc("sqrt(-1)").is_err());
+    assert!(calc("sin(π)").is_err());
     assert!(valid("https://example.org/中文"));
     assert!(!valid("file:///x"));
     assert!(!valid("https://"));

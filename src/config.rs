@@ -21,6 +21,7 @@ pub struct Config {
     pub links: bool,
     pub index: crate::catalog::Rules,
     pub clips: bool,
+    pub plugins: String,
     pub aliases: String,
     pub templates: BTreeMap<String, String>,
 }
@@ -46,6 +47,7 @@ impl Default for Config {
             links: true,
             index: Default::default(),
             clips: false,
+            plugins: String::new(),
             aliases: String::new(),
             templates: BTreeMap::from([
                 ("g".into(), "https://www.google.com/search?q={q}".into()),
@@ -122,6 +124,7 @@ impl Config {
         {
             return Err("请检查外观数值范围 / Check appearance limits".into());
         }
+        crate::plugins::parse(&self.plugins)?;
         crate::tools::aliases(&self.aliases)?;
         if self.theme > 2 {
             return Err("无效主题 / Invalid theme".into());

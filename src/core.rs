@@ -24,6 +24,7 @@ pub struct Hit {
 pub enum Action {
     Switch(crate::switcher::Target),
     SystemPage(&'static str),
+    Plugin(String, String),
     Settings,
     Exit,
     Cmd(String, bool),
@@ -31,6 +32,7 @@ pub enum Action {
     Browse(String),
     Ignore,
     Restore(String),
+    ClipEdit(String, bool),
     Favorite(App),
     Pin(String),
     Copy(App),

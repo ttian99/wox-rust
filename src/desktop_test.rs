@@ -217,7 +217,10 @@ fn launcher_render() {
         SetWindowTextW(edit, w!(":"));
         snapshot(h, "commands");
         let expected = bench::status();
-        assert_eq!(expected.2, 9);
+        assert_eq!(
+            expected.2,
+            crate::tools::route(":", &Default::default()).len()
+        );
         for _ in 0..10 {
             SetWindowTextW(edit, w!("："));
             assert_eq!(bench::status(), expected);

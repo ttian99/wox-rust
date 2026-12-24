@@ -51,6 +51,7 @@ fn decode(raw: &str) -> Option<Vec<App>> {
     (count > 0 && items.len() == count).then_some(items)
 }
 pub enum Event {
+    Rows(u64, Vec<crate::tools::Row>),
     Files(u64, Result<Vec<String>, i32>),
     Snapshot(Vec<App>),
     Done(bool),
@@ -171,6 +172,7 @@ fn fingerprint(data: &str) -> u64 {
     state.finish()
 }
 pub struct Worker {
+    pub plugins: SyncSender<(u64, String, String)>,
     pub files: mpsc::Sender<(u64, String)>,
     pub rx: Receiver<Event>,
     refresh: SyncSender<()>,
@@ -188,15 +190,46 @@ impl Worker {
         interval: std::time::Duration,
     ) -> Self {
         let (tx, rx) = mpsc::channel();
+        let (plugins, jobs) = mpsc::sync_channel::<(u64, String, String)>(0);
+        let output = tx.clone();
+        let notify = wake.clone();
+        std::thread::spawn(move || {
+            for (seq, path, query) in jobs {
+                let rows = crate::plugins::run(&path, &query, std::time::Duration::from_secs(3))
+                    .unwrap_or_else(|e| vec![(e.into(), path, crate::core::Action::Ignore)]);
+                if output.send(Event::Rows(seq, rows)).is_err() {
+                    break;
+                }
+                notify()
+            }
+        });
         let (refresh, requests) = mpsc::sync_channel(1);
         let (icons, jobs) = mpsc::sync_channel::<String>(12);
         let (files, queries) = mpsc::channel::<(u64, String)>();
         let reply = tx.clone();
         let signal = wake.clone();
         std::thread::spawn(move || {
+            let mut library = crate::bookmarks::Library::default();
             while let Ok(first) = queries.recv() {
                 let (seq, q) = queries.try_iter().last().unwrap_or(first);
                 if q.trim().is_empty() {
+                    continue;
+                }
+                if let Some(term) = q.trim().strip_prefix(":dir") {
+                    let rows =
+                        crate::tools::directories(&crate::config::Config::load(&home()), term);
+                    if reply.send(Event::Rows(seq, rows)).is_err() {
+                        break;
+                    }
+                    signal();
+                    continue;
+                }
+                if let Some(term) = q.trim().strip_prefix(":bm") {
+                    let rows = library.search(home().parent().unwrap(), term);
+                    if reply.send(Event::Rows(seq, rows)).is_err() {
+                        break;
+                    }
+                    signal();
                     continue;
                 }
                 let result = if let Some(path) = navigation(&q) {
@@ -290,6 +323,7 @@ impl Worker {
             }
         });
         Self {
+            plugins,
             files,
             rx,
             refresh,

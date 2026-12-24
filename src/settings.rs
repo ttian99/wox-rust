@@ -74,15 +74,16 @@ unsafe fn preview(h: HWND) {
     };
     SetDlgItemTextW(h, 60, wide(&msg).as_ptr());
 }
-const PAGES: [&[i32]; 6] = [
+const PAGES: [&[i32]; 7] = [
     &[
         10, 11, 12, 20, 21, 22, 23, 50, 51, 52, 53, 3, 70, 71, 72, 73,
     ],
     &[24, 25, 26, 27, 28, 29, 74],
     &[31, 32, 33, 34, 75, 76, 77, 78],
-    &[30, 4, 79, 80],
+    &[4, 79, 80, 110, 111, 112, 113, 114, 116, 120, 121],
     &[35, 81, 36, 37, 38, 82, 83, 84, 85],
     &[86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97],
+    &[130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140],
 ];
 unsafe fn page(h: HWND, id: usize) {
     for (i, controls) in PAGES.iter().enumerate() {
@@ -135,72 +136,118 @@ unsafe fn browse(h: HWND) -> Result<(), String> {
     }
     Ok(())
 }
-unsafe fn alias_list(h: HWND) {
-    SendDlgItemMessageW(h, 90, LB_RESETCONTENT, 0, 0);
-    for line in lines(&text(h, 39)) {
-        SendDlgItemMessageW(h, 90, LB_ADDSTRING, 0, wide(&line).as_ptr() as _);
+#[derive(Clone, Copy)]
+struct Editor {
+    base: i32,
+    raw: i32,
+}
+const ALIAS: Editor = Editor { base: 90, raw: 39 };
+const PLUGIN: Editor = Editor {
+    base: 130,
+    raw: 129,
+};
+const WEB: Editor = Editor { base: 110, raw: 30 };
+impl Editor {
+    unsafe fn list(self, h: HWND) {
+        SendDlgItemMessageW(h, self.base, LB_RESETCONTENT, 0, 0);
+        for line in lines(&text(h, self.raw)) {
+            SendDlgItemMessageW(h, self.base, LB_ADDSTRING, 0, wide(&line).as_ptr() as _);
+        }
+        self.reset(h)
     }
-    alias_reset(h);
-}
-unsafe fn alias_reset(h: HWND) {
-    SendDlgItemMessageW(h, 90, LB_SETCURSEL, usize::MAX, 0);
-    SetDlgItemTextW(h, 91, w!(""));
-    SetDlgItemTextW(h, 92, w!(""));
-    EnableWindow(GetDlgItem(h, 94), 0);
-}
-unsafe fn edit_alias(h: HWND, id: usize) -> Result<(), String> {
-    let index = SendDlgItemMessageW(h, 90, LB_GETCURSEL, 0, 0) as usize;
-    let mut all = lines(&text(h, 39));
-    match id {
-        90 => {
-            if let Some((key, target)) = all
-                .get(index)
-                .and_then(|s| s.split_once(char::is_whitespace))
-            {
-                SetDlgItemTextW(h, 91, wide(key).as_ptr());
-                SetDlgItemTextW(h, 92, wide(target.trim()).as_ptr());
-                EnableWindow(GetDlgItem(h, 94), 1);
-            }
+    unsafe fn reset(self, h: HWND) {
+        SendDlgItemMessageW(h, self.base, LB_SETCURSEL, usize::MAX, 0);
+        for id in [self.base + 1, self.base + 2] {
+            SetDlgItemTextW(h, id, w!(""));
         }
-        95 | 97 => {
-            if let Some(path) = choose(h, id == 97)? {
-                SetDlgItemTextW(h, 92, wide(&path).as_ptr());
-            }
+        if self.raw == 129 {
+            check(h, 137, false)
         }
-        96 => {
-            alias_reset(h);
-            SetFocus(GetDlgItem(h, 91));
+        EnableWindow(GetDlgItem(h, self.base + 4), 0);
+    }
+    unsafe fn flush(self, h: HWND) -> Result<(), String> {
+        if !text(h, self.base + 1).trim().is_empty() || !text(h, self.base + 2).trim().is_empty() {
+            self.edit(h, 3)?
         }
-        93 | 94 => {
-            if id == 94 {
-                if index >= all.len() {
-                    return Ok(());
-                }
-                all.remove(index);
-            } else {
-                let key = text(h, 91);
-                let target = text(h, 92);
-                if key.trim().is_empty()
-                    || key.trim().contains(char::is_whitespace)
-                    || target.trim().is_empty()
+        Ok(())
+    }
+    unsafe fn edit(self, h: HWND, op: usize) -> Result<(), String> {
+        let index = SendDlgItemMessageW(h, self.base, LB_GETCURSEL, 0, 0) as usize;
+        let mut all = lines(&text(h, self.raw));
+        let (k, v) = (self.base + 1, self.base + 2);
+        match op {
+            0 => {
+                if let Some((key, value)) = all
+                    .get(index)
+                    .and_then(|s| s.split_once(char::is_whitespace))
                 {
-                    return Err("请填写别名和目标 / Enter an alias and target".into());
-                }
-                let entry = format!("{} {}", key.trim(), target.trim());
-                if index < all.len() {
-                    all[index] = entry
-                } else {
-                    all.push(entry)
+                    let key = if self.raw == 129 {
+                        check(h, 137, key.starts_with('+'));
+                        key.trim_start_matches(['+', '-'])
+                    } else {
+                        key
+                    };
+                    SetDlgItemTextW(h, k, wide(key).as_ptr());
+                    SetDlgItemTextW(h, v, wide(value.trim()).as_ptr());
+                    EnableWindow(GetDlgItem(h, self.base + 4), 1);
                 }
             }
-            let raw = all.join("\r\n");
-            crate::tools::aliases(&raw)?;
-            SetDlgItemTextW(h, 39, wide(&raw).as_ptr());
-            alias_list(h);
+            5 | 7 => {
+                if let Some(path) = choose(h, op == 7)? {
+                    if self.raw == 129 {
+                        check(h, 137, false)
+                    }
+                    SetDlgItemTextW(h, v, wide(&path).as_ptr());
+                }
+            }
+            6 => {
+                self.reset(h);
+                SetFocus(GetDlgItem(h, k));
+            }
+            3 | 4 => {
+                if op == 4 {
+                    if index >= all.len() {
+                        return Ok(());
+                    }
+                    all.remove(index);
+                } else {
+                    let key = text(h, k);
+                    let value = text(h, v);
+                    if key.trim().is_empty()
+                        || key.trim().contains(char::is_whitespace)
+                        || value.trim().is_empty()
+                    {
+                        return Err("请填写关键词和目标 / Enter a keyword and target".into());
+                    }
+                    let prefix = if self.raw != 129 {
+                        ""
+                    } else if checked(h, 137) {
+                        "+"
+                    } else {
+                        "-"
+                    };
+                    let entry = format!("{prefix}{} {}", key.trim(), value.trim());
+                    if index < all.len() {
+                        all[index] = entry
+                    } else {
+                        all.push(entry)
+                    }
+                }
+                let raw = all.join("\r\n");
+                if self.raw == 30 {
+                    config::templates(&raw)?;
+                } else if self.raw == 129 {
+                    crate::plugins::parse(&raw)?;
+                } else {
+                    crate::tools::aliases(&raw)?;
+                }
+                SetDlgItemTextW(h, self.raw, wide(&raw).as_ptr());
+                self.list(h)
+            }
+            _ => (),
         }
-        _ => (),
+        Ok(())
     }
-    Ok(())
 }
 unsafe fn populate(h: HWND, c: &Config) {
     for (id, value) in [
@@ -217,7 +264,8 @@ unsafe fn populate(h: HWND, c: &Config) {
     ] {
         SetDlgItemTextW(h, id, wide(&value).as_ptr());
     }
-    alias_list(h);
+    ALIAS.list(h);
+    WEB.list(h);
     for (id, on) in [
         (20, c.english),
         (22, c.pinyin),
@@ -237,10 +285,11 @@ unsafe fn populate(h: HWND, c: &Config) {
 unsafe fn transfer(h: HWND, id: usize) -> Result<(), String> {
     use std::path::PathBuf;
     if id == 51 {
-        if !text(h, 91).trim().is_empty() || !text(h, 92).trim().is_empty() {
-            edit_alias(h, 93)?
-        }
-        let c = read(h)?;
+        ALIAS.flush(h)?;
+        WEB.flush(h)?;
+        PLUGIN.flush(h)?;
+        let mut c = read(h)?;
+        c.plugins.clear();
         if let Some(dir) = choose(h, true)? {
             let path = c.export(std::path::Path::new(&dir))?;
             MessageBoxW(
@@ -303,6 +352,7 @@ unsafe fn read(h: HWND) -> Result<Config, String> {
         calculator: checked(h, 28),
         links: checked(h, 29),
         clips: checked(h, 50),
+        plugins: text(h, 129),
         aliases: text(h, 39),
         templates: config::templates(&text(h, 30))?,
     };
@@ -310,9 +360,9 @@ unsafe fn read(h: HWND) -> Result<Config, String> {
     Ok(c)
 }
 unsafe fn save(h: HWND) -> Result<(), String> {
-    if !text(h, 91).trim().is_empty() || !text(h, 92).trim().is_empty() {
-        edit_alias(h, 93)?
-    }
+    ALIAS.flush(h)?;
+    WEB.flush(h)?;
+    PLUGIN.flush(h)?;
     let c = read(h)?;
     let owner = GetWindow(h, GW_OWNER);
     let old = panel::config().0;
@@ -359,7 +409,7 @@ unsafe fn save(h: HWND) -> Result<(), String> {
 }
 unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
     match m {
-        WM_DRAWITEM if (40..=45).contains(&a) => {
+        WM_DRAWITEM if (40..=46).contains(&a) => {
             let item = &*(b as *const windows_sys::Win32::UI::Controls::DRAWITEMSTRUCT);
             let active = GetWindowLongPtrW(item.hwndItem, GWLP_USERDATA) != 0;
             let dc = item.hDC;
@@ -414,12 +464,16 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
         }
         WM_COMMAND => {
             let result = match a & 65535 {
-                40..=45 => {
+                40..=46 => {
                     page(h, a & 65535);
                     Ok(())
                 }
-                90 if a >> 16 == LBN_SELCHANGE as usize => edit_alias(h, 90),
-                93..=97 => edit_alias(h, a & 65535),
+                90 if a >> 16 == LBN_SELCHANGE as usize => ALIAS.edit(h, 0),
+                130 if a >> 16 == LBN_SELCHANGE as usize => PLUGIN.edit(h, 0),
+                133..=136 => PLUGIN.edit(h, (a & 65535) - 130),
+                110 if a >> 16 == LBN_SELCHANGE as usize => WEB.edit(h, 0),
+                113 | 114 | 116 => WEB.edit(h, (a & 65535) - 110),
+                93..=97 => ALIAS.edit(h, (a & 65535) - 90),
                 34 => browse(h),
                 51..=53 => transfer(h, a & 65535),
                 1 => save(h),
@@ -537,7 +591,7 @@ pub unsafe fn show(owner: HWND) {
             wide(kind).as_ptr(),
             wide(title).as_ptr(),
             WS_CHILD | WS_VISIBLE | extra | if kind == "STATIC" { 0 } else { WS_TABSTOP },
-            px(if (40..=45).contains(&id) || matches!(id, 62 | 63) {
+            px(if (40..=46).contains(&id) || matches!(id, 62 | 63) {
                 x
             } else {
                 x + 152
@@ -586,6 +640,7 @@ pub unsafe fn show(owner: HWND) {
         label("网页模板", "Web"),
         label("外观", "Appearance"),
         label("快捷命令", "Aliases"),
+        label("插件", "Plugins"),
     ]
     .iter()
     .enumerate()
@@ -785,28 +840,56 @@ pub unsafe fn show(owner: HWND) {
         378,
         570,
     );
+    let raw = add(30, "EDIT", &config::render(&c), 0, 0, 0, 0, multi);
+    ShowWindow(raw, SW_HIDE);
     caption(
         79,
         label(
-            "网页搜索 · 每行一个关键词和网址",
-            "Web shortcuts · one keyword and URL per line",
+            "网页搜索 · 输入关键词和搜索词，网址中保留一个 {q}",
+            "Web search · include exactly one {q} in the URL",
         ),
         24,
-        82,
-        550,
+        76,
+        572,
     );
-    caption(80, "g   https://www.google.com/search?q={q}", 24, 110, 550);
-    add(30, "EDIT", &config::render(&c), 24, 140, 572, 190, multi);
+    add(
+        110,
+        "LISTBOX",
+        "",
+        24,
+        106,
+        572,
+        112,
+        WS_BORDER | WS_VSCROLL | (LBS_NOTIFY | LBS_NOINTEGRALHEIGHT) as u32,
+    );
+    caption(80, label("关键词", "Keyword"), 24, 232, 120);
+    caption(120, label("搜索网址", "Search URL"), 164, 232, 380);
+    add(111, "EDIT", "", 24, 256, 126, 30, WS_BORDER | 128);
+    add(112, "EDIT", "", 164, 256, 432, 30, WS_BORDER | 128);
+    caption(121, "https://www.google.com/search?q={q}", 164, 294, 430);
     add(
         4,
         "BUTTON",
-        label("导入搜索模板", "Import web shortcuts"),
+        label("导入搜索模板", "Import searches"),
         24,
-        350,
-        220,
-        32,
+        334,
+        174,
+        34,
         0,
     );
+    add(116, "BUTTON", label("新建", "New"), 223, 334, 99, 34, 0);
+    add(
+        113,
+        "BUTTON",
+        label("添加 / 更新", "Add / Update"),
+        333,
+        334,
+        148,
+        34,
+        0,
+    );
+    add(114, "BUTTON", label("删除", "Delete"), 492, 334, 104, 34, 0);
+    WEB.list(h);
     add(60, "STATIC", "", 24, 420, 570, 44, 0);
     add(1, "BUTTON", label("保存", "Save"), 382, 466, 100, 34, 1);
     add(2, "BUTTON", label("取消", "Cancel"), 496, 466, 100, 34, 0);
@@ -940,7 +1023,7 @@ pub unsafe fn show(owner: HWND) {
         360,
         570,
     );
-    alias_list(h);
+    ALIAS.list(h);
     add(
         50,
         "BUTTON",
@@ -985,6 +1068,61 @@ pub unsafe fn show(owner: HWND) {
         28,
         0,
     );
+    ShowWindow(add(129, "EDIT", &c.plugins, 0, 0, 0, 0, multi), SW_HIDE);
+    caption(
+        138,
+        label(
+            "仅启用可信 EXE，以当前用户权限运行，无沙箱",
+            "Trusted EXEs only. Runs as you without a sandbox.",
+        ),
+        24,
+        76,
+        572,
+    );
+    add(
+        130,
+        "LISTBOX",
+        "",
+        24,
+        105,
+        572,
+        120,
+        WS_BORDER | WS_VSCROLL | (LBS_NOTIFY | LBS_NOINTEGRALHEIGHT) as u32,
+    );
+    caption(139, label("名称", "Name"), 24, 238, 130);
+    caption(
+        140,
+        label("EXE 绝对路径", "Absolute EXE path"),
+        166,
+        238,
+        430,
+    );
+    add(131, "EDIT", "", 24, 264, 130, 30, WS_BORDER | 128);
+    add(132, "EDIT", "", 166, 264, 430, 30, WS_BORDER | 128);
+    add(
+        135,
+        "BUTTON",
+        label("选择文件", "File…"),
+        24,
+        310,
+        104,
+        32,
+        0,
+    );
+    add(137, "BUTTON", label("启用", "Enable"), 138, 310, 94, 32, 3);
+    add(136, "BUTTON", label("新建", "New"), 238, 310, 86, 32, 0);
+    add(
+        133,
+        "BUTTON",
+        label("添加或更新", "Add / update"),
+        333,
+        310,
+        150,
+        32,
+        0,
+    );
+    add(134, "BUTTON", label("删除", "Delete"), 492, 310, 104, 32, 0);
+    PLUGIN.list(h);
     page(h, 40);
     preview(h);
     if cfg!(test) && owner.is_null() {
@@ -1011,6 +1149,7 @@ unsafe fn import(h: HWND, web: bool) -> Result<(), String> {
     {
         if web {
             SetDlgItemTextW(h, 30, wide(&config::render(&c)).as_ptr());
+            WEB.list(h);
         } else {
             check(h, 20, c.english);
             check(h, 22, c.pinyin);
@@ -1031,21 +1170,45 @@ fn preferences_roundtrip() {
         assert_eq!(read(h).unwrap(), original);
         SetDlgItemTextW(h, 91, w!("site"));
         SetDlgItemTextW(h, 92, w!("https://example.org"));
-        edit_alias(h, 93).unwrap();
+        ALIAS.edit(h, 3).unwrap();
         assert_eq!(read(h).unwrap().aliases, "site https://example.org");
         page(h, 45);
 
         SendDlgItemMessageW(h, 90, LB_SETCURSEL, 0, 0);
-        edit_alias(h, 90).unwrap();
+        ALIAS.edit(h, 0).unwrap();
         crate::ui::desktop_test::snapshot(h, "aliases");
         SetDlgItemTextW(h, 91, w!("test"));
-        edit_alias(h, 93).unwrap();
+        ALIAS.edit(h, 3).unwrap();
         assert_eq!(read(h).unwrap().aliases, "test https://example.org");
         SendDlgItemMessageW(h, 90, LB_SETCURSEL, 0, 0);
-        edit_alias(h, 94).unwrap();
+        ALIAS.edit(h, 4).unwrap();
         assert!(read(h).unwrap().aliases.is_empty());
+        SetDlgItemTextW(h, 111, w!("docs"));
+        SetDlgItemTextW(h, 112, w!("https://example.org"));
+        assert!(WEB.edit(h, 3).is_err());
+        SetDlgItemTextW(h, 112, w!("https://example.org/?q={q}"));
+        WEB.edit(h, 3).unwrap();
+        assert!(read(h).unwrap().templates.contains_key("docs"));
+        SendDlgItemMessageW(h, 110, LB_SETCURSEL, original.templates.len(), 0);
+        WEB.edit(h, 0).unwrap();
+        assert_eq!(text(h, 111), "docs");
+        WEB.edit(h, 4).unwrap();
+        assert_eq!(read(h).unwrap().templates, original.templates);
         let summary = text(h, 60);
-        for i in [41, 43, 45, 44, 40, 42] {
+        page(h, 46);
+        SetDlgItemTextW(h, 131, wide("echo").as_ptr());
+        SetDlgItemTextW(h, 132, wide(r"C:\test path\echo.exe").as_ptr());
+        PLUGIN.edit(h, 3).unwrap();
+        assert!(read(h).unwrap().plugins.starts_with("-echo "));
+        SendDlgItemMessageW(h, 130, LB_SETCURSEL, 0, 0);
+        PLUGIN.edit(h, 0).unwrap();
+        check(h, 137, true);
+        PLUGIN.edit(h, 3).unwrap();
+        assert!(read(h).unwrap().plugins.starts_with("+echo "));
+        SendDlgItemMessageW(h, 130, LB_SETCURSEL, 0, 0);
+        PLUGIN.edit(h, 4).unwrap();
+        assert!(read(h).unwrap().plugins.is_empty());
+        for i in [46, 41, 43, 45, 44, 40, 42] {
             SendMessageW(h, WM_COMMAND, i, 0);
             for (j, ids) in PAGES.iter().enumerate() {
                 for id in *ids {

@@ -7,7 +7,8 @@ use windows_sys::{
     core::w,
 };
 #[derive(Default)]
-pub struct History(Vec<String>);
+// The first starred entries are kept when ordinary entries age out.
+pub struct History(Vec<String>, usize);
 impl History {
     pub fn listen(&mut self, h: HWND, on: bool) -> bool {
         unsafe {
@@ -15,7 +16,7 @@ impl History {
                 return AddClipboardFormatListener(h) != 0;
             }
             RemoveClipboardFormatListener(h);
-            self.0.clear();
+            *self = Self::default();
             true
         }
     }
@@ -23,20 +24,54 @@ impl History {
         if s.trim().is_empty() || s.encode_utf16().count() > 4096 {
             return;
         }
+        if self.starred(&s) {
+            return;
+        }
         self.0.retain(|x| *x != s);
-        self.0.insert(0, s);
+        self.0.insert(self.1, s);
         self.0.truncate(30);
+    }
+    pub fn starred(&self, s: &str) -> bool {
+        self.0[..self.1].iter().any(|x| x == s)
+    }
+    pub fn edit(&mut self, text: &str, remove: bool) -> bool {
+        let Some(i) = self.0.iter().position(|s| s == text) else {
+            return false;
+        };
+        let was = i < self.1;
+        if !remove && !was && self.1 >= 29 {
+            return false;
+        }
+        let value = self.0.remove(i);
+        if was {
+            self.1 -= 1
+        }
+        if !remove {
+            if was {
+                self.0.insert(self.1, value)
+            } else {
+                self.0.insert(0, value);
+                self.1 += 1
+            }
+        }
+        true
     }
     pub fn rows(&self, q: &str, enabled: bool) -> Vec<Row> {
         let term = q.trim().to_lowercase();
+        let (only, term) = term
+            .strip_prefix('*')
+            .map_or((false, term.as_str()), |s| (true, s.trim()));
         let rows: Vec<_> = self
             .0
             .iter()
-            .filter(|s| s.to_lowercase().contains(&term))
+            .filter(|s| (!only || self.starred(s)) && s.to_lowercase().contains(term))
             .map(|s| {
                 (
                     s.replace(['\r', '\n', '\t'], " "),
-                    "Enter 复制 / Copy  ·  F8 清空 / Clear".into(),
+                    format!(
+                        "{}Enter 复制  ·  Ctrl+D 收藏  ·  Ctrl+Del 删除  ·  F8 清空",
+                        if self.starred(s) { "★  " } else { "" }
+                    ),
                     Action::Text(s.clone()),
                 )
             })
@@ -105,4 +140,13 @@ fn clips() {
     assert_eq!(c.0[0], "Text 33");
     assert_eq!(c.rows("text 3", true).len(), 5);
     assert!(matches!(c.rows("", false)[0].2, Action::Ignore));
+    assert!(c.edit("Text 33", false));
+    for i in 0..40 {
+        c.push(i.to_string())
+    }
+    assert!(c.starred("Text 33"));
+    assert!(matches!(c.rows("*", true)[0].2, Action::Text(_)));
+    assert!(c.edit("Text 33", true));
+    assert!(!c.starred("Text 33"));
+    assert_eq!(c.0.len(), 29);
 }

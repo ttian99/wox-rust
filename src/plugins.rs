@@ -1,0 +1,234 @@
+use crate::{core::Action, tools::Row};
+use std::{
+    collections::BTreeMap,
+    io::{Read, Write},
+    os::windows::process::CommandExt,
+    path::Path,
+    process::{Command, Stdio},
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant},
+};
+pub fn parse(raw: &str) -> Result<BTreeMap<String, (bool, &str)>, String> {
+    let mut list = BTreeMap::new();
+    for (i, line) in raw.lines().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let (key, file) = line.trim().split_once(' ').unwrap_or(("", ""));
+        let id = key.trim_start_matches(['+', '-']).to_lowercase();
+        let path = Path::new(file);
+        if id.is_empty()
+            || key.len() != id.len() + 1
+            || !id
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
+            || !path.is_absolute()
+            || file.starts_with(r"\\")
+            || file.starts_with("//")
+            || file.chars().any(char::is_control)
+            || !path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+            || list.insert(id, (key.starts_with('+'), file)).is_some()
+        {
+            return Err(format!("插件名或 EXE 路径无效 / Invalid plugin #{}", i + 1));
+        }
+    }
+    Ok(list)
+}
+pub fn rows(raw: &str, term: &str) -> Vec<Row> {
+    let (name, input) = term
+        .trim()
+        .split_once(char::is_whitespace)
+        .unwrap_or((term.trim(), ""));
+    let name = name.to_lowercase();
+    let mut rows = vec![];
+    for (id, (active, path)) in parse(raw).unwrap_or_default() {
+        if !active || !id.starts_with(&name) {
+            continue;
+        }
+        let action = if name == id {
+            Action::Plugin(path.into(), input.into())
+        } else {
+            Action::Restore(format!(":plug {id} "))
+        };
+        rows.push((
+            format!(
+                "{id}  ·  {}",
+                if id == name {
+                    "Enter 运行 / Run"
+                } else {
+                    "选择 / Select"
+                }
+            ),
+            path.into(),
+            action,
+        ));
+    }
+    if rows.is_empty() {
+        rows.push((
+            "无启用的匹配插件 / No active plugins".into(),
+            "F1 → 插件 / Plugins".into(),
+            Action::Ignore,
+        ))
+    }
+    rows
+}
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Response {
+    items: Vec<Item>,
+}
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Item {
+    title: String,
+    text: String,
+}
+fn response(data: &[u8]) -> Result<Vec<Row>, &'static str> {
+    let parsed: Response = serde_json::from_slice(data).map_err(|_| "无效 JSON / Invalid JSON")?;
+    if parsed.items.is_empty() || parsed.items.len() > 30 {
+        return Err("结果应为 1–30 项 / Invalid result count");
+    }
+    parsed
+        .items
+        .into_iter()
+        .map(|item| {
+            if item.title.trim().is_empty()
+                || item.title.chars().any(char::is_control)
+                || item.text.contains('\0')
+            {
+                return Err("无效文本 / Invalid text");
+            }
+            Ok((
+                item.title,
+                "Enter 复制插件结果 / Copy output".into(),
+                Action::Text(item.text),
+            ))
+        })
+        .collect()
+}
+use windows_sys::Win32::{
+    Foundation::{CloseHandle, HANDLE},
+    System::JobObjects::*,
+};
+struct Job(HANDLE);
+impl Drop for Job {
+    fn drop(&mut self) {
+        unsafe {
+            CloseHandle(self.0);
+        }
+    }
+}
+fn attach(child: &std::process::Child) -> Option<Job> {
+    use std::os::windows::io::AsRawHandle;
+    unsafe {
+        let h = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        if h.is_null() {
+            return None;
+        }
+        let job = Job(h);
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if SetInformationJobObject(
+            h,
+            JobObjectExtendedLimitInformation,
+            (&info as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+            std::mem::size_of_val(&info) as _,
+        ) == 0
+            || AssignProcessToJobObject(h, child.as_raw_handle()) == 0
+        {
+            return None;
+        }
+        Some(job)
+    }
+}
+#[test]
+#[ignore = "build example echo first"]
+fn example_roundtrip() {
+    let path = std::env::current_exe()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("examples/echo.exe");
+    let path = path.to_str().unwrap();
+    let rows = run(path, "中文：&", Duration::from_secs(3)).unwrap();
+    assert!(matches!(&rows[0].2,Action::Text(s) if s=="中文：&"));
+    assert!(matches!(
+        run(path, "__timeout", Duration::from_millis(350)),
+        Err("插件超时 / Timeout")
+    ));
+    assert!(matches!(
+        run(path, "__large", Duration::from_secs(3)),
+        Err("结果超过 64 KiB / Output too large")
+    ));
+}
+const MAX: u64 = 65536;
+pub fn run(path: &str, input: &str, timeout: Duration) -> Result<Vec<Row>, &'static str> {
+    let start = Instant::now();
+    let data = serde_json::to_vec(&serde_json::json!({"version":1,"query":input})).unwrap();
+    let mut child = Command::new(path)
+        .creation_flags(0x08000000)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| "插件启动失败 / Launch failed")?;
+    let Some(_job) = attach(&child) else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("插件进程管理失败 / Job failed");
+    };
+    let mut stdin = child.stdin.take().unwrap();
+    let stdout = child.stdout.take().unwrap();
+    thread::spawn(move || {
+        let _ = stdin.write_all(&data);
+    });
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let mut data = Vec::new();
+        let result = stdout.take(MAX + 1).read_to_end(&mut data).map(|_| data);
+        let _ = tx.send(result);
+    });
+    let result = (|| {
+        let timeout_msg = "插件超时 / Timeout";
+        let data = rx
+            .recv_timeout(timeout.saturating_sub(start.elapsed()))
+            .map_err(|_| timeout_msg)?
+            .map_err(|_| "读取失败 / Read failed")?;
+        if data.len() > MAX as usize {
+            return Err("结果超过 64 KiB / Output too large");
+        }
+        loop {
+            if let Ok(Some(status)) = child.try_wait() {
+                return if status.success() {
+                    response(&data)
+                } else {
+                    Err("插件异常退出 / Plugin failed")
+                };
+            }
+            if start.elapsed() >= timeout {
+                return Err(timeout_msg);
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+    })();
+    if result.is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    result
+}
+#[test]
+fn contract() {
+    let raw = r"+echo C:\My Apps\echo.exe
+-disabled C:\Tools\tool.exe";
+    assert!(matches!(&rows(raw,"echo abc")[0].2,Action::Plugin(_,s) if s=="abc"));
+    assert!(matches!(rows(raw, "disabled")[0].2, Action::Ignore));
+    assert!(parse("+bad script.cmd").is_err());
+    assert!(response(br#"{"items":[{"title":"test","text":"hi"}]}"#).is_ok());
+    assert!(response(br#"{"items":[{"title":"test","text":"hi","command":"no"}]}"#).is_err());
+}
