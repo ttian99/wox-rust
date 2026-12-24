@@ -15,6 +15,7 @@ pub struct Config {
     pub shell: bool,
     pub calculator: bool,
     pub links: bool,
+    pub index: crate::catalog::Rules,
     pub templates: BTreeMap<String, String>,
 }
 impl Default for Config {
@@ -33,6 +34,7 @@ impl Default for Config {
             shell: true,
             calculator: true,
             links: true,
+            index: Default::default(),
             templates: BTreeMap::from([
                 ("g".into(), "https://www.google.com/search?q={q}".into()),
                 (
@@ -102,6 +104,17 @@ pub fn hotkey(key: &str) -> Option<(u32, u32)> {
 }
 impl Config {
     pub fn validate(&self) -> Result<(), String> {
+        if self.index.depth > 8
+            || self
+                .index
+                .folders
+                .iter()
+                .any(|x| !Path::new(x).is_absolute() || x.contains('\0'))
+        {
+            return Err(
+                "请输入绝对目录，深度 0–8 / Absolute folders and depth 0–8 required".into(),
+            );
+        }
         if self.version != 1
             || !(1..=10).contains(&self.rows)
             || self.mode > 2

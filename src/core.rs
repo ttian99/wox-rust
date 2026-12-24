@@ -2,6 +2,7 @@ pub const WIDTH: i32 = 800;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Source {
     Menu,
+    Custom,
     Registry,
     Packaged,
     File,

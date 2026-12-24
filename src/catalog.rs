@@ -81,7 +81,112 @@ fn menu(out: &mut Entries, path: &Path) {
         }
     }
 }
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Rules {
+    pub folders: Vec<String>,
+    pub depth: u8,
+    pub exclude: Vec<String>,
+}
+impl Default for Rules {
+    fn default() -> Self {
+        Self {
+            folders: vec![],
+            depth: 2,
+            exclude: vec!["unins*.exe".into()],
+        }
+    }
+}
+fn matches_name(name: &str, pattern: &str) -> bool {
+    let Some((first, last)) = pattern.split_once('*') else {
+        return name == pattern;
+    };
+    let Some(mut rest) = name.strip_prefix(first) else {
+        return false;
+    };
+    let mut parts = last.split('*').peekable();
+    while let Some(part) = parts.next() {
+        if parts.peek().is_none() {
+            return rest.ends_with(part);
+        }
+        let Some((_, tail)) = rest.split_once(part) else {
+            return false;
+        };
+        rest = tail;
+    }
+    false
+}
+fn visit(out: &mut Entries, dir: &Path, left: u8, exclude: &[String]) {
+    use std::os::windows::fs::MetadataExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT as REPARSE;
+    if !std::fs::symlink_metadata(dir).is_ok_and(|m| m.file_attributes() & REPARSE == 0) {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_lowercase();
+        if exclude.iter().any(|x| matches_name(&name, x)) {
+            continue;
+        }
+        let Ok(m) = entry.metadata() else { continue };
+        if m.file_attributes() & REPARSE != 0 {
+            continue;
+        }
+        if m.is_dir() {
+            if left > 0 {
+                visit(out, &entry.path(), left - 1, exclude)
+            }
+        } else if m.is_file() {
+            add(out, &entry.path(), Source::Custom)
+        }
+    }
+}
+impl Rules {
+    fn collect(&self, out: &mut Entries) {
+        let exclude: Vec<_> = self.exclude.iter().map(|s| s.to_lowercase()).collect();
+        for root in &self.folders {
+            visit(out, Path::new(root), self.depth, &exclude)
+        }
+    }
+}
+#[test]
+fn portable_folders() {
+    use std::fs;
+    let root = std::env::temp_dir().join(format!("wox-index-{}", std::process::id()));
+    for d in ["tools", "SKIP"] {
+        fs::create_dir_all(root.join(d)).unwrap()
+    }
+    for file in [
+        "OK.EXE",
+        "tools/便携.bat",
+        "SKIP/test.exe",
+        "Uninstall.exe",
+        "readme.txt",
+    ] {
+        fs::write(root.join(file), []).unwrap()
+    }
+    let mut r = Rules {
+        folders: vec![root.display().to_string(); 2],
+        depth: 0,
+        ..Default::default()
+    };
+    r.exclude.push("skip".into());
+    let mut out = Entries::new();
+    r.collect(&mut out);
+    assert_eq!(out.len(), 1);
+    r.depth = 1;
+    r.collect(&mut out);
+    assert_eq!(out.len(), 2);
+    assert!(out.values().any(|a| a.name == "便携"));
+    fs::remove_dir_all(root).unwrap();
+}
+#[cfg(test)]
 pub fn scan() -> Result<Vec<App>> {
+    scan_with(&Rules::default())
+}
+pub fn scan_with(rules: &Rules) -> Result<Vec<App>> {
     let mut out = Entries::new();
     unsafe {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
@@ -143,6 +248,7 @@ pub fn scan() -> Result<Vec<App>> {
                 );
             }
         }
+        rules.collect(&mut out);
     }
     Ok(out.into_values().collect())
 }

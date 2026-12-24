@@ -1040,6 +1040,12 @@ pub fn config() -> (crate::config::Config, bool) {
 }
 pub unsafe fn apply(h: HWND, c: crate::config::Config, logging: bool) {
     PANEL.with_borrow_mut(|p| {
+        if p.cfg.index != c.index {
+            if let Some(worker) = &p.worker {
+                p.busy = true;
+                worker.rebuild()
+            }
+        }
         p.cfg = c;
         p.overlay = None;
         if logging == p.records.disabled {

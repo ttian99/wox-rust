@@ -1,6 +1,6 @@
 $ErrorActionPreference='Stop'
 Set-Location "$PSScriptRoot/.."
-$name="WoxRust-0.1.0-windows-x64"
+$name="WoxRust-0.2.0-windows-x64"
 $base="target/package/$name"
 $folder=(New-Item -ItemType Directory "target/retest-$([guid]::NewGuid())").FullName
 if((Get-FileHash "$base.zip").Hash -ne ((Get-Content "$base.zip.sha256") -split ' ')[0]){throw 'ZIP hash mismatch'}

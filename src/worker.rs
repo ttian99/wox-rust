@@ -29,6 +29,7 @@ fn decode(raw: &str) -> Option<Vec<App>> {
     for line in lines {
         let mut fields = line.split('\t');
         let source = match fields.next()? {
+            "Custom" => Source::Custom,
             "Menu" => Source::Menu,
             "Registry" => Source::Registry,
             "Packaged" => Source::Packaged,
@@ -142,16 +143,28 @@ impl Worker {
             let dir = home();
             let _ = fs::create_dir_all(&dir);
             let file = dir.join("apps.v1");
-            if let Some(items) = fs::read_to_string(&file).ok().and_then(|x| decode(&x)) {
+            let rules = || crate::config::Config::load(&dir).index;
+            let header =
+                |r: &crate::catalog::Rules| format!("{}\n", serde_json::to_string(r).unwrap());
+            if let Some(items) = fs::read_to_string(&file)
+                .ok()
+                .and_then(|x| decode(x.strip_prefix(&header(&rules()))?))
+            {
                 let _ = tx.send(Event::Snapshot(items));
                 wake()
             }
             loop {
-                let items = crate::catalog::scan().ok().filter(|a| !a.is_empty());
+                let current = rules();
+                let items = crate::catalog::scan_with(&current)
+                    .ok()
+                    .filter(|a| !a.is_empty());
+                if current != rules() {
+                    continue;
+                }
                 let ok = items.is_some();
                 if let Some(items) = items {
                     let tmp = dir.join("apps.tmp");
-                    if fs::write(&tmp, encode(&items)).is_ok() {
+                    if fs::write(&tmp, header(&current) + &encode(&items)).is_ok() {
                         let _ = fs::rename(tmp, &file);
                     }
                     let _ = tx.send(Event::Snapshot(items));

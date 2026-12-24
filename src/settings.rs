@@ -39,9 +39,91 @@ unsafe fn text(h: HWND, id: i32) -> String {
     let n = GetWindowTextW(ctrl, data.as_mut_ptr(), data.len() as _);
     String::from_utf16_lossy(&data[..n as usize])
 }
+fn lines(raw: &str) -> Vec<String> {
+    raw.lines()
+        .map(str::trim)
+        .filter(|x| !x.is_empty())
+        .map(String::from)
+        .collect()
+}
+unsafe fn preview(h: HWND) {
+    if GetDlgItem(h, 60).is_null() {
+        return;
+    }
+    let msg = match read(h) {
+        Ok(c) => {
+            if c.english {
+                format!(
+                    "{}   ·   {} rows   ·   {} folders   ·   {} web shortcuts",
+                    c.hotkey,
+                    c.rows,
+                    c.index.folders.len(),
+                    c.templates.len()
+                )
+            } else {
+                format!(
+                    "{}   ·   {} 行结果   ·   {} 个目录   ·   {} 个网页模板",
+                    c.hotkey,
+                    c.rows,
+                    c.index.folders.len(),
+                    c.templates.len()
+                )
+            }
+        }
+        Err(e) => e,
+    };
+    SetDlgItemTextW(h, 60, wide(&msg).as_ptr());
+}
+const PAGES: [&[i32]; 4] = [
+    &[10, 11, 12, 20, 21, 22, 23, 3, 70, 71, 72, 73],
+    &[24, 25, 26, 27, 28, 29, 74],
+    &[31, 32, 33, 34, 75, 76, 77, 78],
+    &[30, 4, 79, 80],
+];
+unsafe fn page(h: HWND, id: usize) {
+    for (i, controls) in PAGES.iter().enumerate() {
+        let active = id == 40 + i;
+        check(h, 40 + i as i32, active);
+        for &ctrl in *controls {
+            ShowWindow(GetDlgItem(h, ctrl), if active { SW_SHOW } else { SW_HIDE });
+        }
+    }
+}
+unsafe fn browse(h: HWND) -> Result<(), String> {
+    use windows::Win32::{System::Com::*, UI::Shell::*};
+    let dialog: IFileOpenDialog =
+        CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).map_err(|e| e.to_string())?;
+    dialog
+        .SetOptions(FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM)
+        .map_err(|e| e.to_string())?;
+    if let Err(e) = dialog.Show(Some(windows::Win32::Foundation::HWND(h))) {
+        if e.code().0 as u32 == 0x800704c7 {
+            return Ok(());
+        }
+        return Err(e.to_string());
+    }
+    let p = dialog
+        .GetResult()
+        .and_then(|x| x.GetDisplayName(SIGDN_FILESYSPATH))
+        .map_err(|e| e.to_string())?;
+    let path = p.to_string();
+    CoTaskMemFree(Some(p.0.cast()));
+    let path = path.map_err(|e| e.to_string())?;
+    let mut folders = lines(&text(h, 31));
+    if !folders.iter().any(|s| s.eq_ignore_ascii_case(&path)) {
+        folders.push(path);
+        SetDlgItemTextW(h, 31, wide(&folders.join("\r\n")).as_ptr());
+    }
+    Ok(())
+}
 unsafe fn read(h: HWND) -> Result<Config, String> {
     let c = Config {
         version: 1,
+        index: crate::catalog::Rules {
+            folders: lines(&text(h, 31)),
+            depth: text(h, 32).trim().parse().unwrap_or(255),
+            exclude: lines(&text(h, 33)),
+        },
         hotkey: text(h, 10),
         rows: text(h, 11).trim().parse().unwrap_or(0),
         mode: SendDlgItemMessageW(h, 12, CB_GETCURSEL, 0, 0) as u8,
@@ -99,6 +181,11 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
     match m {
         WM_COMMAND => {
             let result = match a & 65535 {
+                40..=43 => {
+                    page(h, a & 65535);
+                    Ok(())
+                }
+                34 => browse(h),
                 1 => save(h),
                 3 => import(h, false),
                 4 => import(h, true),
@@ -108,6 +195,9 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
                 }
                 _ => Ok(()),
             };
+            if (3..=34).contains(&(a & 65535)) {
+                preview(h)
+            }
             if let Err(e) = result {
                 MessageBoxW(h, wide(&e).as_ptr(), w!("Wox Rust"), MB_ICONWARNING);
             }
@@ -171,8 +261,8 @@ pub unsafe fn show(owner: HWND) {
     let mut r = RECT {
         left: 0,
         top: 0,
-        right: px(580),
-        bottom: px(500),
+        right: px(620),
+        bottom: px(520),
     };
     AdjustWindowRectEx(&mut r, style, 0, 0);
     let width = r.right - r.left;
@@ -208,7 +298,7 @@ pub unsafe fn show(owner: HWND) {
             0,
             wide(kind).as_ptr(),
             wide(title).as_ptr(),
-            WS_CHILD | WS_VISIBLE | extra | if id == 0 { 0 } else { WS_TABSTOP },
+            WS_CHILD | WS_VISIBLE | extra | if kind == "STATIC" { 0 } else { WS_TABSTOP },
             px(x),
             px(y),
             px(width),
@@ -221,60 +311,61 @@ pub unsafe fn show(owner: HWND) {
         SendMessageW(child, WM_SETFONT, font as _, 1);
         child
     };
-    add(
-        0,
-        "STATIC",
-        if en {
-            "Shortcut (Ctrl+Alt+Space)"
-        } else {
-            "快捷键（Ctrl+Alt+Space）"
-        },
-        20,
-        20,
-        260,
-        22,
-        0,
-    );
-    add(10, "EDIT", &c.hotkey, 20, 46, 220, 28, WS_BORDER | 128);
-    add(
-        0,
-        "STATIC",
-        if en { "Rows 1–10" } else { "行数 1–10" },
-        260,
-        20,
-        100,
-        22,
-        0,
-    );
+    let label = |zh, english| if en { english } else { zh };
+    for (i, title) in [
+        label("常规", "General"),
+        label("搜索来源", "Sources"),
+        label("程序目录", "App folders"),
+        label("网页模板", "Web shortcuts"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        add(
+            40 + i as i32,
+            "BUTTON",
+            title,
+            20 + i as i32 * 145,
+            18,
+            145,
+            36,
+            (BS_PUSHLIKE | BS_CHECKBOX) as u32,
+        );
+    }
+    let caption = |id, title: &str, x, y, width| {
+        add(id, "STATIC", title, x, y, width, 24, 0);
+    };
+    caption(70, label("唤起快捷键", "Shortcut"), 24, 82, 260);
+    caption(71, label("结果行数（1–10）", "Rows (1–10)"), 312, 82, 255);
+    add(10, "EDIT", &c.hotkey, 24, 110, 260, 29, WS_BORDER | 128);
     add(
         11,
         "EDIT",
         &c.rows.to_string(),
-        260,
-        46,
-        88,
-        28,
+        312,
+        110,
+        120,
+        29,
         WS_BORDER | 8192,
     );
-    add(
-        0,
-        "STATIC",
-        if en { "Last query" } else { "上次查询" },
-        370,
-        20,
-        190,
-        22,
-        0,
-    );
-    let combo = add(12, "COMBOBOX", "", 370, 46, 188, 130, 3);
-    for label in if en {
-        ["Select all", "Keep", "Clear"]
-    } else {
-        ["全选", "保留", "清空"]
-    } {
-        SendMessageW(combo, CB_ADDSTRING, 0, wide(label).as_ptr() as _);
+    caption(72, label("再次唤起时", "When reopening"), 24, 160, 260);
+    let combo = add(12, "COMBOBOX", "", 24, 188, 260, 140, 3 | WS_VSCROLL);
+    for title in [
+        label("全选", "Select all"),
+        label("保留", "Keep"),
+        label("清空", "Clear"),
+    ] {
+        SendMessageW(combo, CB_ADDSTRING, 0, wide(title).as_ptr() as _);
     }
     SendMessageW(combo, CB_SETCURSEL, c.mode as _, 0);
+    caption(
+        73,
+        label("界面与隐私", "Interface and privacy"),
+        24,
+        234,
+        420,
+    );
+    caption(74, label("启用的搜索来源", "Enabled sources"), 24, 82, 420);
     let flags = [
         c.english,
         c.startup,
@@ -314,92 +405,147 @@ pub unsafe fn show(owner: HWND) {
             "链接",
         ]
     };
-    for i in 0..10 {
+
+    for (i, on) in flags.into_iter().enumerate() {
         let id = 20 + i as i32;
+        let y = if i < 4 {
+            264 + i as i32 / 2 * 36
+        } else {
+            124 + (i as i32 - 4) / 2 * 48
+        };
         add(
             id,
             "BUTTON",
             labels[i],
-            20 + i as i32 % 5 * 109,
-            94 + i as i32 / 5 * 34,
-            109,
+            24 + i as i32 % 2 * 288,
+            y,
+            260,
             28,
             3,
         );
-        check(h, id, flags[i])
+        check(h, id, on)
     }
-    add(
-        0,
-        "STATIC",
-        if en {
-            "Search templates · one per line: keyword https://example.org/?q={q}"
-        } else {
-            "网页搜索模板 · 每行一个关键词，空格后填含 {q} 的网址"
-        },
-        20,
-        174,
-        540,
-        25,
-        0,
-    );
-    add(
-        30,
-        "EDIT",
-        &config::render(&c),
-        20,
-        202,
-        538,
-        220,
-        WS_BORDER | WS_VSCROLL | 4 | 64 | 4096,
-    );
-    add(
-        1,
-        "BUTTON",
-        if en { "Save" } else { "保存" },
-        358,
-        445,
-        96,
-        34,
-        1,
-    );
-    add(
-        2,
-        "BUTTON",
-        if en { "Cancel" } else { "取消" },
-        462,
-        445,
-        96,
-        34,
-        0,
-    );
     add(
         3,
         "BUTTON",
-        if en {
-            "Import Wox settings"
-        } else {
-            "导入 Wox 设置"
-        },
-        20,
-        445,
-        155,
+        label("导入 Wox 设置", "Import Wox settings"),
+        24,
+        350,
+        200,
+        32,
+        0,
+    );
+    let multi = WS_BORDER | WS_VSCROLL | 4 | 64 | 4096;
+    caption(
+        75,
+        label(
+            "便携程序目录 · 每行一个绝对路径",
+            "Portable apps · one absolute path per line",
+        ),
+        24,
+        82,
+        450,
+    );
+    add(
         34,
+        "BUTTON",
+        label("添加目录…", "Browse…"),
+        464,
+        72,
+        132,
+        32,
         0,
     );
     add(
+        31,
+        "EDIT",
+        &c.index.folders.join("\r\n"),
+        24,
+        112,
+        572,
+        96,
+        multi,
+    );
+    caption(
+        76,
+        label(
+            "子目录深度（0–8，0 仅本层）",
+            "Depth (0–8, 0 for this folder only)",
+        ),
+        24,
+        228,
+        350,
+    );
+    add(
+        32,
+        "EDIT",
+        &c.index.depth.to_string(),
+        400,
+        222,
+        90,
+        29,
+        WS_BORDER | 8192,
+    );
+    caption(
+        77,
+        label(
+            "排除文件或目录名 · 每行一条，支持 *",
+            "Exclude names · one per line, * matches any text",
+        ),
+        24,
+        265,
+        570,
+    );
+    add(
+        33,
+        "EDIT",
+        &c.index.exclude.join("\r\n"),
+        24,
+        292,
+        572,
+        74,
+        multi,
+    );
+    caption(
+        78,
+        label(
+            "仅影响上方目录，保存后自动刷新。支持 exe、lnk、bat、appref-ms",
+            "Custom folders only · exe, lnk, bat, appref-ms · refresh on save",
+        ),
+        24,
+        378,
+        570,
+    );
+    caption(
+        79,
+        label(
+            "网页搜索 · 每行一个关键词和网址",
+            "Web shortcuts · one keyword and URL per line",
+        ),
+        24,
+        82,
+        550,
+    );
+    caption(80, "g   https://www.google.com/search?q={q}", 24, 110, 550);
+    add(30, "EDIT", &config::render(&c), 24, 140, 572, 190, multi);
+    add(
         4,
         "BUTTON",
-        if en {
-            "Import searches"
-        } else {
-            "导入搜索模板"
-        },
-        180,
-        445,
-        155,
-        34,
+        label("导入搜索模板", "Import web shortcuts"),
+        24,
+        350,
+        220,
+        32,
         0,
     );
+    add(60, "STATIC", "", 24, 420, 570, 44, 0);
+    add(1, "BUTTON", label("保存", "Save"), 382, 466, 100, 34, 1);
+    add(2, "BUTTON", label("取消", "Cancel"), 496, 466, 100, 34, 0);
+    page(h, 40);
+    preview(h);
+    if cfg!(test) && owner.is_null() {
+        return;
+    }
     ShowWindow(h, SW_SHOW);
     SetForegroundWindow(h);
     SetFocus(GetDlgItem(h, 10));
@@ -429,4 +575,38 @@ unsafe fn import(h: HWND, web: bool) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[test]
+fn preferences_roundtrip() {
+    unsafe {
+        show(null_mut());
+        let h = WINDOW.get();
+        assert!(!h.is_null());
+        let original = panel::config().0;
+        assert_eq!(read(h).unwrap(), original);
+        let summary = text(h, 60);
+        for i in [41, 43, 40, 42] {
+            SendMessageW(h, WM_COMMAND, i, 0);
+            for (j, ids) in PAGES.iter().enumerate() {
+                for id in *ids {
+                    let control = GetDlgItem(h, *id);
+                    assert!(!control.is_null());
+                    assert_eq!(
+                        GetWindowLongW(control, GWL_STYLE) as u32 & WS_VISIBLE != 0,
+                        i == 40 + j
+                    );
+                }
+            }
+        }
+        // EM_REPLACESEL sends EN_CHANGE like user input in a multiline edit.
+        SendDlgItemMessageW(h, 31, 0xc2, 1, w!("C:\\Tools\r\nD:\\软件") as _);
+        assert_ne!(text(h, 60), summary);
+        assert_eq!(read(h).unwrap().index.folders.len(), 2);
+        SetDlgItemTextW(h, 32, w!("9"));
+        assert!(read(h).is_err());
+        SendMessageW(h, WM_COMMAND, 2, 0);
+        assert!(WINDOW.get().is_null());
+        assert_eq!(panel::config().0, original);
+    }
 }
