@@ -21,6 +21,12 @@ pub struct Hit {
 }
 #[derive(Clone)]
 pub enum Action {
+    Settings,
+    Exit,
+    Cmd(String, bool),
+    Text(String),
+    Browse(String),
+    Ignore,
     Restore(String),
     Pin(String),
     Copy(App),

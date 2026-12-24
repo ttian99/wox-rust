@@ -15,7 +15,10 @@ public static class M0Window {
  [DllImport("user32")] public static extern bool IsWindowVisible(IntPtr h);
 }
 "@
-$exe=(Resolve-Path target/package/M2/wox-rust.exe).Path
+$testHome=(New-Item -ItemType Directory -Path ("target/m3-test-"+[guid]::NewGuid())).FullName
+$previousHome=$env:LOCALAPPDATA
+$env:LOCALAPPDATA=$testHome
+$exe=(Resolve-Path target/package/M3/wox-rust.exe).Path
 if(![M0Window]::RegisterHotKey(0,42,3,32)){throw 'Shortcut unavailable'}
 try{
  $p=Start-Process $exe -WindowStyle Hidden -ArgumentList '--smoke' -PassThru -Wait
@@ -23,6 +26,7 @@ try{
  'Conflict detected'
 } finally {[void][M0Window]::UnregisterHotKey(0,42)}
 $first=Start-Process $exe -WindowStyle Hidden -PassThru
+$env:LOCALAPPDATA=$previousHome
 Start-Sleep -Milliseconds 700
 $h=[M0Window]::FindWindow('WoxRustM0',0)
 [uint32]$owner=0
@@ -48,6 +52,16 @@ try{
     [void][M0Window]::GetWindowRect($h,$rc)
     if($rc[3]-$rc[1] -le $before){throw "No results"}
     "Query and paint ms=$($clock.Elapsed.TotalMilliseconds)"
+    $times=foreach($i in 1..100){
+      $query=@("a","co","c","e")[$i%4]
+      $clock.Restart()
+      [void][M0Window]::SendMessage($edit,12,0,$query)
+      [void][M0Window]::SendMessage($h,15,0,$null)
+      $clock.Stop()
+      $clock.Elapsed.TotalMilliseconds
+    }
+    $sorted=$times|Sort-Object
+    "Warm query + paint (100) median=$($sorted[49]) ms p95=$($sorted[94]) ms max=$($sorted[99]) ms"
     foreach($key in 40,34,33,38,116){[void][M0Window]::PostMessageW($edit,256,$key,0)}
     foreach($q in "co","code","中文","a"){[void][M0Window]::SendMessage($edit,12,0,$q)}
     Start-Sleep -Milliseconds 1400
@@ -66,6 +80,27 @@ try{
    if([M0Window]::IsWindowVisible($h) -ne $expected){throw 'Toggle failed'}
  }
  'Toggle OK'
+ [void][M0Window]::PostMessageW($h,0x8003,0,0)
+ Start-Sleep -Milliseconds 500
+ $prefs=[M0Window]::FindWindow('WoxRustPreferences',0)
+ if(!$prefs -or ![M0Window]::IsWindowVisible($prefs)){throw 'No preferences'}
+ $rows=[M0Window]::GetDlgItem($prefs,11)
+ [void][M0Window]::SendMessage($rows,12,0,'5')
+ [void][M0Window]::PostMessageW($prefs,273,1,0)
+ Start-Sleep -Milliseconds 650
+ $file=Join-Path $testHome 'WoxRust/settings.json'
+ if((Get-Content $file -Raw | ConvertFrom-Json).rows -ne 5){throw 'Save failed'}
+ 'Preferences save OK'
+ [void][M0Window]::PostMessageW($h,0x312,1,0)
+ Start-Sleep -Milliseconds 300
+ $proof=Join-Path $testHome 'cmd-test.txt'
+ [void][M0Window]::SendMessage($edit,12,0,('> echo WoxTest >"'+$proof+'" & exit'))
+ Start-Sleep -Milliseconds 250
+ if(Test-Path $proof){throw 'Premature execution'}
+ [void][M0Window]::PostMessageW($edit,256,13,0)
+ Start-Sleep -Milliseconds 900
+ if((Get-Content $proof -Raw).Trim() -ne 'WoxTest'){throw 'Command failed'}
+ 'CMD preview and Enter OK'
 } finally {
  [void][M0Window]::PostMessageW($h,16,0,0)
  if(!$first.WaitForExit(3000)){throw 'Exit timeout'}

@@ -31,7 +31,10 @@ fn main() {
     std::process::exit(code)
 }
 mod catalog;
+mod config;
 mod panel;
 mod records;
 mod search;
+mod settings;
+mod tools;
 mod worker;

@@ -44,7 +44,17 @@ unsafe fn show(h: HWND) {
     SetForegroundWindow(h);
     SetFocus(edit);
     crate::panel::changed(h);
-    SendMessageW(edit, 0x00b1, 0, -1);
+    match crate::panel::config().0.mode {
+        1 => {
+            SendMessageW(edit, 0xb1, GetWindowTextLengthW(edit) as usize, -1);
+        }
+        2 => {
+            SetWindowTextW(edit, w!(""));
+        }
+        _ => {
+            SendMessageW(edit, 0xb1, 0, -1);
+        }
+    }
 }
 unsafe fn tray(h: HWND, action: u32) -> bool {
     let mut data: NOTIFYICONDATAW = zeroed();
@@ -57,7 +67,7 @@ unsafe fn tray(h: HWND, action: u32) -> bool {
     for (dst, c) in data
         .szTip
         .iter_mut()
-        .zip("Wox Rust · Ctrl + Alt + Space".encode_utf16())
+        .zip("Wox Rust · F1 Settings".encode_utf16())
     {
         *dst = c;
     }
@@ -70,6 +80,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
         WM_LBUTTONUP => crate::panel::click(h, b),
         crate::panel::READY => crate::panel::ready(h),
         WM_COMMAND if a >> 16 == 0x300 => crate::panel::changed(h),
+        n if n == WM_APP + 3 => crate::settings::show(h),
         WM_HOTKEY => {
             if IsWindowVisible(h) != 0 {
                 ShowWindow(h, SW_HIDE);
@@ -130,6 +141,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
         TRAY if b as u32 == WM_RBUTTONUP => {
             let menu = CreatePopupMenu();
             AppendMenuW(menu, MF_STRING, 1, w!("Show Wox Rust"));
+            AppendMenuW(menu, MF_STRING, 3, w!("设置 / Settings"));
             AppendMenuW(menu, MF_STRING, 2, w!("Exit"));
             let mut p: POINT = zeroed();
             GetCursorPos(&mut p);
@@ -146,6 +158,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
             DestroyMenu(menu);
             match id {
                 1 => show(h),
+                3 => crate::settings::show(h),
                 2 => {
                     DestroyWindow(h);
                 }
@@ -153,7 +166,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
             }
         }
         WM_DESTROY => {
-            UnregisterHotKey(h, 1);
+            crate::settings::unbind(h);
             tray(h, NIM_DELETE);
             DeleteObject(GetWindowLongPtrW(h, GWLP_USERDATA) as _);
             PostQuitMessage(0);
@@ -229,7 +242,7 @@ pub fn run() {
             crate::panel::shutdown();
             std::process::exit(4)
         }
-        let ok = RegisterHotKey(h, 1, MOD_ALT | MOD_CONTROL | MOD_NOREPEAT, VK_SPACE as u32) != 0;
+        let ok = crate::settings::bind(h);
         if std::env::args().any(|a| a == "--smoke") {
             SendMessageW(h, WM_HOTKEY, 1, 0);
             SetWindowTextW(edit, w!("中文 test"));
@@ -243,13 +256,16 @@ pub fn run() {
         if !ok {
             MessageBoxW(
                 h,
-                w!("Ctrl + Alt + Space is busy. Click the tray icon to open."),
+                w!("Shortcut is busy. Click the tray icon to open."),
                 w!("Wox Rust"),
                 MB_OK,
             );
         }
         let mut msg: MSG = zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+            if crate::settings::dialog(&msg) {
+                continue;
+            }
             if msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE as usize && !composing(edit) {
                 if !crate::panel::back(h) {
                     ShowWindow(h, SW_HIDE);

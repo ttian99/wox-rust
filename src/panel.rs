@@ -12,6 +12,8 @@ use windows_sys::{
 pub const READY: u32 = WM_APP + 2;
 #[derive(Default)]
 struct Panel {
+    cfg: crate::config::Config,
+    tools: Vec<Action>,
     overlay: Option<Overlay>,
     records: crate::records::Records,
     query: Query,
@@ -39,6 +41,29 @@ impl Panel {
             self.top = 0;
             return;
         }
+        self.tools.clear();
+        let rows = crate::tools::route(&self.query.raw, &self.cfg);
+        if !rows.is_empty() {
+            self.hits.clear();
+            self.rows_data.clear();
+            self.selected = 0;
+            self.top = 0;
+            for (index, (name, id, action)) in rows.into_iter().enumerate() {
+                self.tools.push(action);
+                self.rows_data.push(App {
+                    name,
+                    id,
+                    alias: String::new(),
+                    source: Source::File,
+                });
+                self.hits.push(Hit {
+                    index,
+                    score: 0,
+                    marks: vec![],
+                });
+            }
+            return;
+        }
         let old = if self.locked {
             self.hits
                 .get(self.selected)
@@ -48,7 +73,11 @@ impl Panel {
         };
         let mut seen = std::collections::HashSet::new();
         self.rows_data.clear();
-        self.hits = self.idx.find(&self.query.raw);
+        self.hits = if self.cfg.programs {
+            self.idx.find(&self.query.raw)
+        } else {
+            vec![]
+        };
         for hit in &mut self.hits {
             let app = self.idx.apps[hit.index].clone();
             seen.insert(app.id.to_lowercase());
@@ -106,18 +135,18 @@ impl Panel {
                 .iter()
                 .position(|h| self.rows_data[h.index].id == id)
             {
-                if n >= 24 {
+                if n >= self.cfg.rows * 4 {
                     let hit = self.hits.remove(n);
-                    self.hits.insert(23, hit)
+                    self.hits.insert(self.cfg.rows * 4 - 1, hit)
                 }
-                self.selected = n.min(23);
-                self.top = self.selected.saturating_sub(5);
+                self.selected = n.min(self.cfg.rows * 4 - 1);
+                self.top = self.selected.saturating_sub(self.cfg.rows - 1);
             } else {
                 self.error = "目标已变化，请重新输入".into();
                 self.hits.clear()
             }
         }
-        self.hits.truncate(24)
+        self.hits.truncate(self.cfg.rows * 4)
     }
     fn accept(&mut self, seq: u64, result: Result<Vec<String>, i32>) {
         if self.overlay.is_some() || !self.query.current(seq) {
@@ -129,7 +158,7 @@ impl Panel {
         self.search()
     }
     fn rows(&self) -> usize {
-        self.hits.len().clamp(1, 6)
+        self.hits.len().clamp(1, self.cfg.rows)
     }
 }
 pub unsafe fn init(h: HWND) {
@@ -143,7 +172,8 @@ pub unsafe fn init(h: HWND) {
             Ok(r) => p.records = r,
             Err(_) => p.records.disabled = true,
         };
-        p.pinyin = crate::worker::home().join("pinyin").exists();
+        p.cfg = crate::config::Config::load(&dir);
+        p.pinyin = p.cfg.pinyin;
         p.busy = true;
         p.worker = Some(Worker::start(move || {
             PostMessageW(addr as _, READY, 0, 0);
@@ -180,13 +210,16 @@ pub unsafe fn changed(h: HWND) {
         p.offline = false;
         p.query
             .update(&String::from_utf16_lossy(&s[..n as usize]), &[]);
-        p.pending = p.overlay.is_none() && !p.query.raw.trim().is_empty();
+        p.search();
+        p.pending = p.cfg.files
+            && p.tools.is_empty()
+            && p.overlay.is_none()
+            && !p.query.raw.trim().is_empty();
         if p.pending {
             if let Some(w) = &p.worker {
                 let _ = w.files.send((p.query.seq, p.query.raw.clone()));
             }
         }
-        p.search();
     });
     refresh(h)
 }
@@ -276,11 +309,13 @@ pub unsafe fn paint(h: HWND, dc: HDC) {
         if !p.error.is_empty() || p.hits.is_empty() {
             let note = if !p.error.is_empty() {
                 p.error.clone()
-            } else if p.overlay.is_some(){"无匹配记录 · Esc 返回".into()}else if !p.query.raw.trim().is_empty() && !p.busy {
+            } else if p.cfg.english{
+if p.overlay.is_some(){"No entries · Esc to return".into()}else if !p.query.raw.trim().is_empty() && !p.busy {if p.pending{"Searching…"}else if p.offline{"Everything unavailable"}else{"No results"}.into()}else{format!("{} apps   F1 Settings    F2 Pinyin {}    F5 Rebuild    Ctrl+H History    F6 Logging {}    F7 Clear",p.idx.apps.len(),if p.pinyin{"on"}else{"off"},if p.records.disabled{"off"}else{"on"})}
+} else if p.overlay.is_some(){"无匹配记录 · Esc 返回".into()}else if !p.query.raw.trim().is_empty() && !p.busy {
                 if p.pending{"正在搜索文件…"}else if p.offline{"Everything 不可用 · 输入新查询重试"}else{"没有匹配结果"}.into()
             } else {
                 format!(
-                    "{}   ·   {} 个程序      F2  拼音{}      F5  更新索引    Ctrl+H  历史    F6  记录{}    F7  清空",
+                    "{}   ·   {} 个程序   F1 设置   F2  拼音{}      F5  更新索引    Ctrl+H  历史    F6  记录{}    F7  清空",
                     if p.busy { "正在索引" } else { "Wox Rust" },
                     p.idx.apps.len(),
                     if p.pinyin { "已开" } else { "已关" },if p.records.disabled{"已关"}else{"已开"}
@@ -289,7 +324,7 @@ pub unsafe fn paint(h: HWND, dc: HDC) {
             line(dc, box_at(16, 75, 110), 14, 0xd8d8d8, &note, &[]);
             return;
         }
-        for (i, hit) in p.hits.iter().enumerate().skip(p.top).take(6) {
+        for (i, hit) in p.hits.iter().enumerate().skip(p.top).take(p.cfg.rows) {
             let y = 60 + 50 * (i - p.top) as i32;
             if i == p.selected {
                 let brush = CreateSolidBrush(0x80614f);
@@ -297,7 +332,7 @@ pub unsafe fn paint(h: HWND, dc: HDC) {
                 DeleteObject(brush);
             }
             let app = &p.rows_data[hit.index];
-            let icon = if p.overlay.is_some(){0}else{p.worker.as_mut().unwrap().icon(&app.id)};
+            let icon = if !p.tools.is_empty() || p.overlay.is_some(){0}else{p.worker.as_mut().unwrap().icon(&app.id)};
             let handle = if icon == 0 {
                 LoadIconW(null_mut(), IDI_APPLICATION)
             } else {
@@ -339,7 +374,7 @@ impl Panel {
         self.top = self
             .top
             .min(self.selected)
-            .max(self.selected.saturating_sub(5));
+            .max(self.selected.saturating_sub(self.cfg.rows - 1));
     }
     fn action(&self, n: usize) -> Option<Action> {
         if !self.error.is_empty() {
@@ -348,6 +383,9 @@ impl Panel {
         let row = self.rows_data[self.hits.get(n)?.index].clone();
         if let Some(o) = &self.overlay {
             return o.actions.get(self.hits[n].index).cloned();
+        }
+        if !self.tools.is_empty() {
+            return self.tools.get(self.hits[n].index).cloned();
         }
         Some(Action::Open(row))
     }
@@ -378,9 +416,53 @@ fn open(app: &App) -> bool {
 }
 unsafe fn execute(h: HWND, a: Option<Action>) {
     match a {
+        Some(Action::Cmd(cmd, admin)) => {
+            if crate::tools::command(&cmd, admin) {
+                PANEL.with_borrow_mut(|p| p.overlay = None);
+                input(h, "");
+                ShowWindow(h, SW_HIDE);
+            } else {
+                failure()
+            }
+        }
+        Some(Action::Settings) => {
+            PostMessageW(h, WM_APP + 3, 0, 0);
+        }
+        Some(Action::Exit) => {
+            PostMessageW(h, WM_CLOSE, 0, 0);
+        }
+        Some(Action::Ignore) => (),
+        Some(Action::Text(text)) => {
+            if clipboard(h, &text) {
+                ShowWindow(h, SW_HIDE);
+            } else {
+                failure()
+            }
+        }
+        Some(Action::Browse(url)) => {
+            let wide: Vec<_> = url.encode_utf16().chain([0]).collect();
+            if crate::tools::valid(&url)
+                && ShellExecuteW(
+                    h,
+                    w!("open"),
+                    wide.as_ptr(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    SW_SHOWNORMAL,
+                ) as usize
+                    > 32
+            {
+                ShowWindow(h, SW_HIDE);
+            } else {
+                failure()
+            }
+        }
         Some(Action::Restore(q)) => {
             PANEL.with_borrow_mut(|p| p.overlay = None);
-            input(h, &q)
+            input(h, &q);
+            if q.ends_with(" ") {
+                SendMessageW(GetDlgItem(h, 100), 0xb1, q.encode_utf16().count(), -1);
+            }
         }
         Some(Action::Pin(id)) => {
             PANEL.with_borrow_mut(|p| {
@@ -429,7 +511,7 @@ unsafe fn execute(h: HWND, a: Option<Action>) {
 }
 pub unsafe fn click(h: HWND, b: isize) {
     let y = (b >> 16) as i16 as i32 * 96 / GetDpiForWindow(h) as i32;
-    if (60..360).contains(&y) {
+    if (60..560).contains(&y) {
         execute(
             h,
             PANEL.with_borrow(|p| p.action(p.top + (y as usize - 60) / 50)),
@@ -437,6 +519,10 @@ pub unsafe fn click(h: HWND, b: isize) {
     }
 }
 pub unsafe fn key(h: HWND, key: u16, alt: bool) -> bool {
+    if !alt && key == VK_F1 {
+        PostMessageW(h, WM_APP + 3, 0, 0);
+        return true;
+    }
     if !alt && key == VK_H && GetKeyState(VK_CONTROL as i32) < 0 {
         history(h);
         return true;
@@ -483,6 +569,8 @@ pub unsafe fn key(h: HWND, key: u16, alt: bool) -> bool {
         VK_F2 => {
             PANEL.with_borrow_mut(|p| {
                 p.pinyin = !p.pinyin;
+                p.cfg.pinyin = p.pinyin;
+                let _ = p.cfg.save(&crate::worker::home());
                 let file = crate::worker::home().join("pinyin");
                 let _ = std::fs::create_dir_all(crate::worker::home());
                 if p.pinyin {
@@ -499,8 +587,8 @@ pub unsafe fn key(h: HWND, key: u16, alt: bool) -> bool {
             let delta = match key {
                 VK_UP => -1,
                 VK_TAB if GetKeyState(VK_SHIFT as i32) < 0 => -1,
-                VK_NEXT => 6,
-                VK_PRIOR => -6,
+                VK_NEXT => config().0.rows as isize,
+                VK_PRIOR => -(config().0.rows as isize),
                 _ => 1,
             };
             PANEL.with_borrow_mut(|p| p.navigate(delta));
@@ -618,7 +706,7 @@ pub unsafe fn back(h: HWND) -> bool {
                 .position(|hit| p.rows_data[hit.index].id == o.selected)
             {
                 p.selected = n;
-                p.top = n.saturating_sub(5);
+                p.top = n.saturating_sub(p.cfg.rows - 1);
                 p.locked = true
             }
         });
@@ -635,24 +723,57 @@ pub unsafe fn menu(h: HWND, mouse: Option<isize>) {
         }
         let n = if let Some(b) = mouse {
             let y = (b >> 16) as i16 as i32 * 96 / GetDpiForWindow(h) as i32;
-            if !(60..360).contains(&y) {
+            if !(60..560).contains(&y) {
                 return None;
             }
             p.top + (y as usize - 60) / 50
         } else {
             p.selected
         };
+        if let Action::Cmd(cmd, false) = p.action(n)? {
+            let entries = ["运行 / Run", "以管理员身份运行 / Run as administrator"]
+                .into_iter()
+                .map(|s| App {
+                    name: s.into(),
+                    id: cmd.clone(),
+                    source: Source::File,
+                    alias: String::new(),
+                })
+                .collect();
+            return Some(Overlay {
+                files: vec![],
+                raw: p.query.raw.clone(),
+                selected: String::new(),
+                entries,
+                actions: vec![Action::Cmd(cmd.clone(), false), Action::Cmd(cmd, true)],
+            });
+        }
         let Action::Open(app) = p.action(n)? else {
             return None;
         };
-        let mut options = vec![("打开", Action::Open(app.clone()))];
+        let en = p.cfg.english;
+        let mut options = vec![(if en { "Open" } else { "打开" }, Action::Open(app.clone()))];
         if app.source != Source::Packaged {
-            options.push(("打开所在文件夹", Action::Locate(app.clone())));
-            options.push(("复制路径", Action::Copy(app.clone())));
+            options.push((
+                if en {
+                    "Show in Explorer"
+                } else {
+                    "打开所在文件夹"
+                },
+                Action::Locate(app.clone()),
+            ));
+            options.push((
+                if en { "Copy path" } else { "复制路径" },
+                Action::Copy(app.clone()),
+            ));
         }
         let pinned = p.records.pins.get(&p.query.raw.trim().to_lowercase()) == Some(&app.id);
         options.push((
-            if pinned {
+            if pinned && en {
+                "Unpin"
+            } else if en {
+                "Pin for this query"
+            } else if pinned {
                 "取消置顶"
             } else {
                 "当前查询置顶"
@@ -704,10 +825,13 @@ fn locate(id: &str) -> bool {
     }
 }
 unsafe fn copy(h: HWND, id: &str) -> bool {
-    use windows_sys::Win32::System::{DataExchange::*, Memory::*};
     if !std::path::Path::new(id).exists() {
         return false;
     }
+    clipboard(h, id)
+}
+unsafe fn clipboard(h: HWND, id: &str) -> bool {
+    use windows_sys::Win32::System::{DataExchange::*, Memory::*};
     let data: Vec<_> = id.encode_utf16().chain([0]).collect();
     let mem = GlobalAlloc(GMEM_MOVEABLE, data.len() * 2);
     if mem.is_null() {
@@ -909,4 +1033,20 @@ fn history_and_pin() {
         DestroyWindow(h);
         shutdown();
     }
+}
+
+pub fn config() -> (crate::config::Config, bool) {
+    PANEL.with_borrow(|p| (p.cfg.clone(), !p.records.disabled))
+}
+pub unsafe fn apply(h: HWND, c: crate::config::Config, logging: bool) {
+    PANEL.with_borrow_mut(|p| {
+        p.cfg = c;
+        p.overlay = None;
+        if logging == p.records.disabled {
+            p.records.toggle()
+        }
+        p.pinyin = p.cfg.pinyin;
+        p.idx = Index::new(std::mem::take(&mut p.idx.apps), p.pinyin);
+    });
+    input(h, "")
 }
