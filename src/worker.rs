@@ -146,6 +146,30 @@ fn browse_folders() {
     assert!(rows.contains(&root.join("src").display().to_string()));
     assert!(folders("relative").is_err());
 }
+// Coalesce explicit requests in the bounded channel. A timeout is a background scan.
+fn next_scan(rx: &Receiver<()>, interval: std::time::Duration) -> Option<bool> {
+    match rx.recv_timeout(interval) {
+        Ok(()) => Some(true),
+        Err(mpsc::RecvTimeoutError::Timeout) => Some(false),
+        Err(mpsc::RecvTimeoutError::Disconnected) => None,
+    }
+}
+#[test]
+fn refresh_modes() {
+    let (tx, rx) = mpsc::sync_channel(1);
+    let zero = std::time::Duration::ZERO;
+    assert_eq!(next_scan(&rx, zero), Some(false));
+    tx.try_send(()).unwrap();
+    assert_eq!(next_scan(&rx, zero), Some(true));
+    drop(tx);
+    assert_eq!(next_scan(&rx, zero), None);
+}
+fn fingerprint(data: &str) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut state = DefaultHasher::new();
+    data.hash(&mut state);
+    state.finish()
+}
 pub struct Worker {
     pub files: mpsc::Sender<(u64, String)>,
     pub rx: Receiver<Event>,
@@ -156,6 +180,13 @@ pub struct Worker {
 }
 impl Worker {
     pub fn start(wake: impl Fn() + Send + Clone + 'static) -> Self {
+        Self::start_in(wake, home(), std::time::Duration::from_secs(180))
+    }
+    fn start_in(
+        wake: impl Fn() + Send + Clone + 'static,
+        dir: PathBuf,
+        interval: std::time::Duration,
+    ) -> Self {
         let (tx, rx) = mpsc::channel();
         let (refresh, requests) = mpsc::sync_channel(1);
         let (icons, jobs) = mpsc::sync_channel::<String>(12);
@@ -207,19 +238,20 @@ impl Worker {
             unsafe { CoUninitialize() }
         });
         std::thread::spawn(move || {
-            let dir = home();
             let _ = fs::create_dir_all(&dir);
             let file = dir.join("apps.v1");
             let rules = || crate::config::Config::load(&dir).index;
             let header =
                 |r: &crate::catalog::Rules| format!("{}\n", serde_json::to_string(r).unwrap());
-            if let Some(items) = fs::read_to_string(&file)
-                .ok()
-                .and_then(|x| decode(x.strip_prefix(&header(&rules()))?))
-            {
-                let _ = tx.send(Event::Snapshot(items));
-                wake()
+            let mut previous = None;
+            if let Ok(raw) = fs::read_to_string(&file) {
+                if let Some(items) = raw.strip_prefix(&header(&rules())).and_then(decode) {
+                    previous = Some(fingerprint(&raw));
+                    let _ = tx.send(Event::Snapshot(items));
+                    wake();
+                }
             }
+            let mut manual = true;
             loop {
                 let current = rules();
                 let items = crate::catalog::scan_with(&current)
@@ -229,18 +261,32 @@ impl Worker {
                     continue;
                 }
                 let ok = items.is_some();
+                let mut changed = false;
                 if let Some(items) = items {
-                    let tmp = dir.join("apps.tmp");
-                    if fs::write(&tmp, header(&current) + &encode(&items)).is_ok() {
-                        let _ = fs::rename(tmp, &file);
+                    let data = header(&current) + &encode(&items);
+                    let signature = Some(fingerprint(&data));
+                    if previous != signature {
+                        previous = signature;
+                        let tmp = dir.join("apps.tmp");
+                        if fs::write(&tmp, data).is_ok() {
+                            let _ = fs::rename(tmp, &file);
+                        }
+                        if tx.send(Event::Snapshot(items)).is_err() {
+                            break;
+                        }
+                        changed = true;
                     }
-                    let _ = tx.send(Event::Snapshot(items));
                 }
-                let _ = tx.send(Event::Done(ok));
-                wake();
-                if requests.recv().is_err() {
+                if manual || changed {
+                    if tx.send(Event::Done(ok)).is_err() {
+                        break;
+                    }
+                    wake();
+                }
+                let Some(trigger) = next_scan(&requests, interval) else {
                     break;
-                }
+                };
+                manual = trigger;
             }
         });
         Self {
@@ -293,4 +339,44 @@ fn cache_validation() {
     assert_eq!(decode(&s).unwrap(), a);
     assert!(decode("M1:3\n").is_none());
     assert!(decode("broken").is_none())
+}
+#[test]
+#[ignore = "scans installed software in an isolated profile"]
+fn automatic_changes() {
+    use std::time::Duration;
+    let dir = std::env::temp_dir().join(format!(
+        "wox-watch-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let mut cfg = crate::config::Config::default();
+    cfg.index.folders.push(dir.display().to_string());
+    cfg.save(&dir).unwrap();
+    let item = dir.join("WatchFixture.exe");
+    let worker = Worker::start_in(|| {}, dir.clone(), Duration::from_millis(200));
+    let wait = |expected: bool| {
+        let start = std::time::Instant::now();
+        while start.elapsed() < Duration::from_secs(15) {
+            if let Event::Snapshot(items) = worker.rx.recv_timeout(Duration::from_secs(10)).unwrap()
+            {
+                if items.iter().any(|a| std::path::Path::new(&a.id) == item) == expected {
+                    return;
+                }
+            }
+        }
+        panic!("index did not converge")
+    };
+    wait(false);
+    fs::write(&item, []).unwrap();
+    wait(true);
+    fs::remove_file(item.clone()).unwrap();
+    wait(false);
+    drop(worker);
+    for name in ["settings.json", "apps.v1"] {
+        fs::remove_file(dir.join(name)).unwrap();
+    }
+    fs::remove_dir(dir).unwrap();
 }

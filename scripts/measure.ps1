@@ -10,7 +10,7 @@ Copy-Item target/sdk/dll/Everything64.dll "$build/release/deps" -Force
 cargo test --release --locked --offline desktop_test::stability -- --ignored --nocapture
 if($LASTEXITCODE){throw 'benchmark failed'}
 $data=Import-Csv $env:WOX_MEASURE | Select-Object -Skip 1
-foreach($key in 'wake_us','app_us','file_us','handles','gdi','user'){
+foreach($key in 'wake_us','app_us','file_us','handles','gdi','user','private_bytes'){
  $values=@($data|Where-Object {$_.$key}|ForEach-Object {[int]$_.$key})
  $sorted=$values|Sort-Object
  "$key n=$($values.Count) median=$($sorted[$values.Count/2-1]) p95=$($sorted[$values.Count*0.95-1]) max=$($sorted[-1]) first=$($values[0]) last=$($values[-1])"

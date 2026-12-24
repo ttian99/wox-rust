@@ -164,6 +164,71 @@ fn system_tools() {
     );
     assert!(matches!(route(":sys unknown", &c)[0].2, Action::Ignore));
 }
+const PAGES: &[(&str, &str)] = &[
+    ("显示 屏幕 分辨率 / Display", "display"),
+    ("声音 音量 / Sound", "sound"),
+    ("声音设备 / Audio devices", "sound-devices"),
+    ("蓝牙 / Bluetooth", "bluetooth"),
+    ("无线网络 / WiFi", "network-wifi"),
+    ("已安装应用 卸载 / Installed apps", "appsfeatures"),
+    ("启动应用 开机 / Startup", "startupapps"),
+    ("打印机和扫描仪 / Printers", "printers"),
+    ("鼠标 / Mouse", "mousetouchpad"),
+    ("通知 / Notifications", "notifications"),
+    ("电源 睡眠 / Power", "powersleep"),
+    ("存储 磁盘 / Storage", "storagesense"),
+    ("日期和时间 / Date and time", "dateandtime"),
+    ("剪贴板 / Clipboard", "clipboard"),
+    ("主题 / Themes", "themes"),
+    ("颜色 深色模式 / Colors", "colors"),
+    ("桌面背景 壁纸 / Wallpaper", "personalization-background"),
+    ("任务栏 / Taskbar", "taskbar"),
+    ("关于 系统信息 / About", "about"),
+    ("系统更新 / Windows Update", "windowsupdate"),
+];
+fn settings_pages(term: &str) -> Vec<Row> {
+    let term = term.to_lowercase();
+    let mut rows: Vec<_> = PAGES
+        .iter()
+        .filter(|(label, key)| {
+            let label = label.to_lowercase();
+            term.split_whitespace()
+                .all(|t| key.contains(t) || label.contains(t))
+        })
+        .map(|&(label, key)| {
+            (
+                label.into(),
+                format!("ms-settings:{key}"),
+                Action::SystemPage(key),
+            )
+        })
+        .collect();
+    if rows.is_empty() {
+        rows.push((
+            "没有匹配设置 / No settings".into(),
+            ":set".into(),
+            Action::Ignore,
+        ))
+    }
+    rows
+}
+#[test]
+fn settings_routes() {
+    let cfg = crate::config::Config::default();
+    assert!(matches!(
+        route(":set 蓝牙", &cfg)[0].2,
+        Action::SystemPage("bluetooth")
+    ));
+    assert!(matches!(
+        route(":set windows update", &cfg)[0].2,
+        Action::SystemPage("windowsupdate")
+    ));
+    assert!(matches!(
+        route(":set unknown-protocol", &cfg)[0].2,
+        Action::Ignore
+    ));
+    assert!(matches!(route("settings", &cfg)[0].2, Action::Settings));
+}
 pub fn route(raw: &str, cfg: &crate::config::Config) -> Vec<Row> {
     let q = raw.trim();
     if q == ":" {
@@ -173,11 +238,37 @@ pub fn route(raw: &str, cfg: &crate::config::Config) -> Vec<Row> {
             ("b ", "收藏 / Favorites"),
             ("b * ", "常用程序 / Frequent"),
             (":clip ", "剪贴板 / Clipboard"),
+            (":file ", "文件过滤 / File filters"),
+            (":win ", "窗口切换 / Windows"),
+            (":set ", "Windows 设置 / Settings"),
             (":sys ", "系统工具 / System"),
         ]
         .into_iter()
         .map(|(prefix, name)| (name.into(), prefix.into(), Action::Restore(prefix.into())))
         .collect();
+    }
+    if let Some(term) = q.strip_prefix(":set") {
+        return settings_pages(term);
+    }
+    if let Some(term) = q.strip_prefix(":win") {
+        return crate::switcher::rows(term);
+    }
+    if let Some(term) = crate::filters::request(q) {
+        let note = if !cfg.files {
+            "文件搜索已关闭 / File search disabled"
+        } else if term.is_empty() {
+            ":file type:pdf size:>1mb modified:today"
+        } else {
+            match crate::filters::compile(term) {
+                Ok(_) => return vec![],
+                Err(msg) => msg,
+            }
+        };
+        return vec![(
+            "文件过滤 / File filters".into(),
+            note.into(),
+            Action::Ignore,
+        )];
     }
     if let Some(filter) = q.strip_prefix(":sys") {
         return system(filter);

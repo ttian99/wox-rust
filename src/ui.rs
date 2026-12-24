@@ -175,7 +175,7 @@ unsafe fn paint_buffered(h: HWND, target: HDC) {
 }
 unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
     match m {
-        WM_SHOWWINDOW if a == 0 => crate::panel::cancel(),
+        WM_SHOWWINDOW if a == 0 => crate::panel::cancel(h),
         WM_CLIPBOARDUPDATE => crate::panel::clip_update(h),
         WM_MOUSEMOVE => crate::panel::pointer(h, b),
         WM_MOUSEWHEEL => crate::panel::wheel(h, a),

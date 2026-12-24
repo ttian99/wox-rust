@@ -3,25 +3,113 @@ use crate::core::{App, Hit};
 pub struct Index {
     pub apps: Vec<App>,
     keys: Vec<Vec<Key>>,
+    masks: Vec<u64>,
+}
+// A missing byte rules out a match. Collisions only trigger a full check.
+fn mask(text: &str) -> u64 {
+    text.bytes()
+        .filter(|b| !b.is_ascii_whitespace())
+        .fold(0, |m, b| m | (1u64 << (b & 63)))
 }
 struct Key {
     text: String,
     map: Vec<usize>,
     penalty: i32,
 }
+impl Key {
+    fn positions(&self, term: &str) -> Option<(i32, Vec<usize>)> {
+        if let Some(start) = self.text.find(term) {
+            let pos = self.text[..start].chars().count();
+            let base = if self.text == term {
+                1000
+            } else if pos == 0 {
+                800
+            } else {
+                600
+            };
+            return Some((base, (pos..pos + term.chars().count()).collect()));
+        }
+        if self.text.contains(' ') {
+            let mut boundary = true;
+            let mut initials = self.text.chars().enumerate().filter(|(_, c)| {
+                let start = boundary;
+                boundary = !c.is_alphanumeric();
+                start && c.is_alphanumeric()
+            });
+            let acronym: Option<Vec<_>> = term
+                .chars()
+                .map(|ch| initials.find(|(_, v)| *v == ch).map(|(i, _)| i))
+                .collect();
+            if let Some(pos) = acronym {
+                return Some((690, pos));
+            }
+        }
+        let mut iter = self.text.chars().enumerate();
+        let mut positions = Vec::new();
+        for c in term.chars() {
+            positions.push(iter.find(|(_, v)| *v == c)?.0)
+        }
+        Some((400, positions))
+    }
+    fn score(&self, term: &str, index: usize) -> Option<Hit> {
+        let (base, positions) = self.positions(term)?;
+        let score = base
+            - self.penalty
+            - (self.text.chars().count().min(80) + (*positions.first()?).min(80)) as i32;
+        if self.penalty == 0 && self.map.is_empty() {
+            return Some(Hit {
+                index,
+                score,
+                marks: positions,
+            });
+        }
+        let mut marks: Vec<_> = positions
+            .into_iter()
+            .filter_map(|i| self.map.get(i).copied())
+            .collect();
+        marks.dedup();
+        Some(Hit {
+            score,
+            marks,
+            index,
+        })
+    }
+}
+fn combined(keys: &[Key], terms: &[&str], index: usize) -> Option<Hit> {
+    let mut marks = Vec::new();
+    let mut total = 0;
+    for term in terms.iter().rev() {
+        let hit = keys
+            .iter()
+            .filter_map(|k| k.score(term, index))
+            .max_by_key(|hit| hit.score)?;
+        total += hit.score;
+        marks.extend(hit.marks);
+    }
+    marks.sort_unstable();
+    marks.dedup();
+    Some(Hit {
+        index,
+        score: (total / terms.len() as i32).min(660) - 35,
+        marks,
+    })
+}
 impl Index {
     pub fn new(apps: Vec<App>, pinyin: bool) -> Self {
-        let keys = apps
+        let keys: Vec<_> = apps
             .iter()
             .map(|a| {
                 let mut keys = vec![Key {
                     text: a.name.to_lowercase(),
-                    map: a
-                        .name
-                        .chars()
-                        .enumerate()
-                        .flat_map(|(i, c)| c.to_lowercase().map(move |_| i))
-                        .collect(),
+                    map: if a.name.is_ascii() {
+                        Vec::new()
+                    } else {
+                        a.name
+                            .chars()
+                            .enumerate()
+                            .flat_map(|(i, c)| c.to_lowercase().map(move |_| i))
+                            .collect()
+                    },
                     penalty: 0,
                 }];
                 if !a.alias.is_empty() {
@@ -58,51 +146,36 @@ impl Index {
                 keys
             })
             .collect();
-        Self { apps, keys }
+        let masks = keys
+            .iter()
+            .map(|group| group.iter().fold(0, |m, k| m | mask(&k.text)))
+            .collect();
+        Self { apps, keys, masks }
     }
     pub fn find(&self, q: &str) -> Vec<Hit> {
         let query = q.trim().to_lowercase();
         if query.is_empty() {
             return vec![];
         }
-        let mut hits = vec![];
+        let terms: Vec<_> = query.split_whitespace().collect();
+        let required = terms.iter().fold(0, |m, t| m | mask(t));
+        let mut hits = Vec::new();
         for (index, keys) in self.keys.iter().enumerate() {
+            if self.masks[index] & required != required {
+                continue;
+            }
             let best = keys
                 .iter()
-                .filter_map(|k| {
-                    let mut positions = vec![];
-                    let base = if let Some(start) = k.text.find(&query) {
-                        let pos = k.text[..start].chars().count();
-                        positions.extend(pos..pos + query.chars().count());
-                        if k.text == query {
-                            1000
-                        } else if pos == 0 {
-                            800
-                        } else {
-                            600
-                        }
+                .filter(|k| terms.len() == 1 || k.text.contains(&query))
+                .filter_map(|k| k.score(&query, index))
+                .max_by_key(|h| h.score)
+                .or_else(|| {
+                    if terms.len() > 1 {
+                        combined(keys, &terms, index)
                     } else {
-                        let mut iter = k.text.chars().enumerate();
-                        for c in query.chars().filter(|c| !c.is_whitespace()) {
-                            positions.push(iter.find(|(_, v)| *v == c)?.0)
-                        }
-                        400
-                    };
-                    let score = base
-                        - k.penalty
-                        - (k.text.chars().count().min(80) + positions[0].min(80)) as i32;
-                    let mut marks: Vec<_> = positions
-                        .iter()
-                        .filter_map(|&i| k.map.get(i).copied())
-                        .collect();
-                    marks.dedup();
-                    Some(Hit {
-                        index,
-                        marks,
-                        score,
-                    })
-                })
-                .max_by_key(|h| h.score);
+                        None
+                    }
+                });
             if let Some(h) = best {
                 hits.push(h)
             }
@@ -162,6 +235,19 @@ mod tests {
         }
         assert_eq!(idx.find("weixin")[0].marks, [0, 1]);
         assert!(Index::new(vec![app("微信")], false).find("wx").is_empty());
+    }
+    #[test]
+    fn unordered_terms() {
+        let mut editor = app("Visual Studio Code");
+        editor.alias = "editor".into();
+        let idx = Index::new(vec![editor, app("Code"), app("Code Visual")], true);
+        let hits = idx.find("code visual");
+        assert_eq!(hits[0].index, 2);
+        assert_eq!(hits[1].index, 0);
+        assert_eq!(hits[1].marks.len(), 10);
+        assert_eq!(idx.find("editor studio")[0].index, 0);
+        assert!(idx.find("code absent").is_empty());
+        assert_eq!(idx.find("vs code")[0].index, 0);
     }
     #[test]
     fn benchmark() {

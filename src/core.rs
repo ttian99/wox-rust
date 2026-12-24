@@ -22,6 +22,8 @@ pub struct Hit {
 }
 #[derive(Clone)]
 pub enum Action {
+    Switch(crate::switcher::Target),
+    SystemPage(&'static str),
     Settings,
     Exit,
     Cmd(String, bool),
@@ -33,6 +35,9 @@ pub enum Action {
     Pin(String),
     Copy(App),
     Locate(App),
+    PromptArgs(App),
+    RunArgs(App),
+    Elevate(App),
     Open(App),
     Rebuild,
 }

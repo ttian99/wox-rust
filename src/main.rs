@@ -1,9 +1,12 @@
 #![windows_subsystem = "windows"]
 mod clips;
 mod core;
+mod filters;
 mod platform;
+mod program;
 mod providers;
 mod storage;
+mod switcher;
 mod ui;
 fn main() {
     let option = std::env::args().nth(1);

@@ -36,6 +36,11 @@ struct Panel {
 }
 thread_local! {static PANEL:RefCell<Panel>=RefCell::default();}
 impl Panel {
+    fn entering_args(&self) -> bool {
+        self.overlay
+            .as_ref()
+            .is_some_and(|o| matches!(o.actions.as_slice(), [Action::RunArgs(_)]))
+    }
     fn home_rows(&self) -> Vec<crate::tools::Row> {
         let mut seen = std::collections::HashSet::new();
         let mut rows = Vec::new();
@@ -124,6 +129,22 @@ impl Panel {
     }
     fn search(&mut self) {
         if let Some(o) = &self.overlay {
+            if let [Action::RunArgs(app)] = o.actions.as_slice() {
+                self.selected = 0;
+                self.top = 0;
+                self.hits = vec![Hit {
+                    index: 0,
+                    score: 0,
+                    marks: vec![],
+                }];
+                self.rows_data = vec![App {
+                    name: format!("{}  ·  输入启动参数 / Arguments", app.name),
+                    id: app.id.clone(),
+                    source: app.source.clone(),
+                    alias: String::new(),
+                }];
+                return;
+            }
             self.rows_data = o.entries.clone();
             self.hits = Index::new(o.entries.clone(), false).find_or_all(&self.query.raw);
             self.selected = 0;
@@ -207,14 +228,16 @@ impl Panel {
         };
         let mut seen = std::collections::HashSet::new();
         self.rows_data.clear();
-        self.hits = if self.cfg.programs {
+        self.hits = if self.cfg.programs && crate::filters::request(q).is_none() {
             self.idx.find(&self.query.raw)
         } else {
             vec![]
         };
         for hit in &mut self.hits {
             let app = self.idx.apps[hit.index].clone();
-            seen.insert(app.id.to_lowercase());
+            if !self.files.is_empty() {
+                seen.insert(app.id.to_lowercase());
+            }
             hit.index = self.rows_data.len();
             self.rows_data.push(app);
         }
@@ -360,15 +383,20 @@ pub unsafe fn changed(h: HWND) {
                 && !p.query.raw.trim().is_empty();
         if p.pending {
             if let Some(w) = &p.worker {
-                let _ = w.files.send((p.query.seq, p.query.raw.clone()));
+                let request = crate::filters::request(&p.query.raw)
+                    .and_then(|term| crate::filters::compile(term).ok())
+                    .unwrap_or_else(|| p.query.raw.clone());
+                let _ = w.files.send((p.query.seq, request));
             }
         }
     });
     refresh(h)
 }
 pub unsafe fn ready(h: HWND) {
-    PANEL.with_borrow_mut(|p| {
+    let dirty = PANEL.with_borrow_mut(|p| {
+        let mut dirty = false;
         while let Some(event) = p.worker.as_ref().and_then(|w| w.rx.try_recv().ok()) {
+            dirty = true;
             match event {
                 Event::Files(seq, result) => p.accept(seq, result),
                 Event::Icon(id, i) => p.worker.as_mut().unwrap().insert(id, i),
@@ -379,6 +407,9 @@ pub unsafe fn ready(h: HWND) {
                     }
                 }
                 Event::Snapshot(items) => {
+                    if p.error == "索引更新失败 · F5 重试" {
+                        p.error.clear()
+                    }
                     p.idx = Index::new(items, p.pinyin);
                     if p.overlay.is_none() {
                         p.search();
@@ -386,8 +417,11 @@ pub unsafe fn ready(h: HWND) {
                 }
             }
         }
+        dirty
     });
-    refresh(h)
+    if dirty {
+        refresh(h)
+    }
 }
 // Preserve the original file cap. Give frequent programs diminishing returns.
 fn usage_bonus(count: i32, program: bool) -> i32 {
@@ -518,7 +552,9 @@ unsafe fn line(dc: HDC, rect: RECT, size: i32, color: u32, s: &str, marks: &[usi
 }
 fn symbol(action: Option<&Action>, q: &str, file: bool) -> u16 {
     match action {
-        Some(Action::Settings) => 0xe713,
+        Some(Action::Switch(_)) => 0xe7f4,
+        Some(Action::Elevate(_)) => 0xea18,
+        Some(Action::Settings | Action::SystemPage(_)) => 0xe713,
         Some(Action::Exit) => 0xe7e8,
         Some(Action::Rebuild) => 0xe72c,
         Some(Action::Browse(_)) => 0xe774,
@@ -533,6 +569,9 @@ fn symbol(action: Option<&Action>, q: &str, file: bool) -> u16 {
             "b" => 0xe734,
             "b *" => 0xe823,
             ":clip" => 0xe77f,
+            ":file" => 0xe71c,
+            ":win" => 0xe7f4,
+            ":set" => 0xe713,
             ":sys" => 0xe713,
             _ => 0xe71d,
         },
@@ -597,7 +636,9 @@ pub unsafe fn paint(h: HWND, dc: HDC) {
                 GetStockObject(DC_BRUSH),
             );
         }
-        let hint = if p.overlay.is_none() && p.query.raw.trim() == ":" {
+        let hint = if p.entering_args() {
+            "Enter  运行 / Run      Esc  取消 / Cancel"
+        } else if p.overlay.is_none() && p.query.raw.trim() == ":" {
             if p.cfg.english {
                 "↑ ↓  Select      Enter  Continue      Esc  Hide"
             } else {
@@ -833,6 +874,35 @@ unsafe fn execute(h: HWND, a: Option<Action>) {
                 failure()
             }
         }
+        Some(Action::Switch(target)) => {
+            if target.activate() {
+                ShowWindow(h, SW_HIDE);
+            } else {
+                PANEL.with_borrow_mut(|p| {
+                    p.error = "窗口已关闭或无法切换 / Window unavailable".into()
+                })
+            }
+        }
+        Some(Action::SystemPage(key)) => {
+            let uri: Vec<_> = format!("ms-settings:{key}")
+                .encode_utf16()
+                .chain([0])
+                .collect();
+            if ShellExecuteW(
+                h,
+                w!("open"),
+                uri.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                SW_SHOWNORMAL,
+            ) as usize
+                > 32
+            {
+                ShowWindow(h, SW_HIDE);
+            } else {
+                failure()
+            }
+        }
         Some(Action::Settings) => {
             PostMessageW(h, WM_APP + 3, 0, 0);
         }
@@ -899,6 +969,32 @@ unsafe fn execute(h: HWND, a: Option<Action>) {
                 ShowWindow(h, SW_HIDE);
             } else {
                 failure()
+            }
+        }
+        Some(Action::PromptArgs(app)) => {
+            PANEL.with_borrow_mut(|p| {
+                if let Some(o) = p.overlay.as_mut() {
+                    o.actions = vec![Action::RunArgs(app)]
+                }
+            });
+            input(h, "");
+        }
+        Some(Action::RunArgs(app)) => {
+            let params = PANEL.with_borrow(|p| p.query.raw.clone());
+            if crate::program::launch(&app, Some(&params)) {
+                ShowWindow(h, SW_HIDE);
+            } else {
+                failure()
+            }
+        }
+        Some(Action::Elevate(app)) => {
+            if crate::program::launch(&app, None) {
+                back(h);
+                ShowWindow(h, SW_HIDE);
+            } else {
+                PANEL.with_borrow_mut(|p| {
+                    p.error = "已取消或无法以管理员身份启动 / Cancelled or unavailable".into()
+                });
             }
         }
         Some(Action::Open(app)) => {
@@ -1152,6 +1248,28 @@ fn local_routes() {
     assert!(matches!(p.action(0), Some(Action::Open(_))));
 }
 #[test]
+fn argument_mode() {
+    let mut p = Panel::default();
+    let app = App {
+        name: "Example".into(),
+        id: "C:\\example.exe".into(),
+        source: Source::File,
+        alias: String::new(),
+    };
+    p.overlay = Some(Overlay {
+        raw: "example".into(),
+        selected: app.id.clone(),
+        entries: vec![],
+        actions: vec![Action::RunArgs(app)],
+        files: vec![],
+    });
+    p.query.update("> echo not-a-command", &[]);
+    p.search();
+    assert!(p.entering_args());
+    assert!(matches!(p.action(0), Some(Action::RunArgs(_))));
+    assert!(p.records.recent.is_empty());
+}
+#[test]
 fn home_order() {
     let mut p = Panel::default();
     p.records.launched("a", "A", "First");
@@ -1220,12 +1338,16 @@ fn launch_fixtures() {
             .unwrap()
     ))
 }
-pub fn cancel() {
+pub unsafe fn cancel(h: HWND) {
     PANEL.with_borrow_mut(|p| {
         p.query.seq += 1;
         p.wheel_delta = 0;
         p.pointer = None;
-    })
+    });
+    if PANEL.with_borrow(|p| p.entering_args()) {
+        PANEL.with_borrow_mut(|p| p.overlay = None);
+        SetWindowTextW(GetDlgItem(h, 100), w!(""));
+    }
 }
 #[test]
 fn mixed_order() {
@@ -1392,6 +1514,30 @@ pub unsafe fn menu(h: HWND, mouse: Option<isize>) {
                     Action::Restore(format!("cd {parent}", parent = parent.display())),
                 ));
             }
+        }
+        if crate::program::candidate(&app) {
+            options.insert(
+                1,
+                (
+                    if en {
+                        "Launch with arguments…"
+                    } else {
+                        "附加启动参数…"
+                    },
+                    Action::PromptArgs(app.clone()),
+                ),
+            );
+            options.insert(
+                1,
+                (
+                    if en {
+                        "Run as administrator"
+                    } else {
+                        "以管理员身份运行"
+                    },
+                    Action::Elevate(app.clone()),
+                ),
+            );
         }
         let saved = p.records.favorites.contains_key(&app.id);
         options.push((
@@ -1654,6 +1800,26 @@ fn history_and_pin() {
             );
             assert_eq!(p.rows_data[p.hits[0].index].id, r"C:\file1");
         });
+        input(h, "example");
+        PANEL.with_borrow_mut(|p| p.accept(p.query.seq, Ok(vec![r"C:\Example.exe".into()])));
+        menu(h, None);
+        let prompt = PANEL.with_borrow(|p| {
+            assert!(matches!(p.action(1), Some(Action::Elevate(_))));
+            p.action(2)
+        });
+        assert!(matches!(prompt, Some(Action::PromptArgs(_))));
+        execute(h, prompt);
+        input(h, "--private test");
+        PANEL.with_borrow(|p| {
+            assert!(p.entering_args());
+            assert!(!p.pending);
+            assert!(matches!(p.action(0), Some(Action::RunArgs(_))))
+        });
+        assert!(back(h));
+        PANEL.with_borrow(|p| {
+            assert_eq!(p.query.raw, "example");
+            assert_eq!(p.records.recent, ["second", "first"])
+        });
         DestroyWindow(h);
         shutdown();
     }
@@ -1678,8 +1844,10 @@ pub unsafe fn apply(h: HWND, c: crate::config::Config, logging: bool) {
         if logging == p.records.disabled {
             p.records.toggle()
         }
-        p.pinyin = p.cfg.pinyin;
-        p.idx = Index::new(std::mem::take(&mut p.idx.apps), p.pinyin);
+        if p.pinyin != p.cfg.pinyin {
+            p.pinyin = p.cfg.pinyin;
+            p.idx = Index::new(std::mem::take(&mut p.idx.apps), p.pinyin);
+        }
     });
     input(h, "")
 }
@@ -1701,6 +1869,9 @@ pub mod bench {
             );
             p.cfg.files = false;
         });
+    }
+    pub fn first_path() -> Option<String> {
+        PANEL.with_borrow(|p| p.files.first().cloned())
     }
     pub fn status() -> (bool, bool, usize) {
         PANEL.with_borrow(|p| (p.busy, p.pending, p.hits.len()))

@@ -37,11 +37,18 @@ fn stability() {
     unsafe {
         let path = std::env::var("WOX_MEASURE").expect("run scripts/measure.ps1");
         let mut out = std::fs::File::create(path).unwrap();
-        writeln!(out, "iteration,wake_us,app_us,file_us,handles,gdi,user").unwrap();
+        writeln!(
+            out,
+            "iteration,wake_us,app_us,file_us,handles,gdi,user,private_bytes"
+        )
+        .unwrap();
+        let boot = Instant::now();
         let (h, e) = create_window();
         SetWindowPos(h, null_mut(), -30000, -30000, 800, 118, SWP_NOACTIVATE);
         panel::init(h);
+        let init = boot.elapsed();
         wait(h, true);
+        println!("window+init={init:?}, index ready={:?}", boot.elapsed());
         bench::fixture();
         let process = windows_sys::Win32::System::Threading::GetCurrentProcess();
         for n in 0..=1000 {
@@ -79,14 +86,48 @@ fn stability() {
             assert_eq!(IsWindowVisible(h), 0);
             let mut handles = 0;
             GetProcessHandleCount(process, &mut handles);
+            use windows_sys::Win32::System::ProcessStatus::*;
+            let mut memory: PROCESS_MEMORY_COUNTERS_EX = zeroed();
+            memory.cb = size_of::<PROCESS_MEMORY_COUNTERS_EX>() as _;
+            assert_ne!(
+                K32GetProcessMemoryInfo(
+                    process,
+                    (&mut memory as *mut PROCESS_MEMORY_COUNTERS_EX).cast(),
+                    memory.cb
+                ),
+                0
+            );
             writeln!(
                 out,
-                "{n},{wake},{app},{file},{handles},{},{}",
+                "{n},{wake},{app},{file},{handles},{},{},{}",
                 GetGuiResources(process, 0),
-                GetGuiResources(process, 1)
+                GetGuiResources(process, 1),
+                memory.PrivateUsage
             )
             .unwrap();
         }
+        bench::enable(true);
+        let name = format!("wox-filter-{}", std::process::id());
+        let sample = crate::worker::home().join(format!("{name}.txt"));
+        std::fs::write(&sample, [b'x'; 4096]).unwrap();
+        let query: Vec<_> = format!(":file {name} type:txt size:>1kb modified:today")
+            .encode_utf16()
+            .chain([0])
+            .collect();
+        for _ in 0..12 {
+            std::thread::sleep(Duration::from_millis(200));
+            SetWindowTextW(e, query.as_ptr());
+            wait(h, false);
+            if bench::first_path().is_some() {
+                break;
+            }
+        }
+        assert!(
+            bench::first_path()
+                .is_some_and(|s| s.eq_ignore_ascii_case(&sample.display().to_string())),
+            "Everything did not return the indexed fixture"
+        );
+        println!("combined filters OK");
         DestroyWindow(h);
         panel::shutdown();
     }
