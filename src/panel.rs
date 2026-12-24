@@ -541,7 +541,7 @@ pub unsafe fn ready(h: HWND) {
                     }
                 }
                 Event::Files(seq, result) => p.accept(seq, result),
-                Event::Icon(id, i) => p.worker.as_mut().unwrap().insert(id, i),
+                Event::Icon(id, size, i) => p.worker.as_mut().unwrap().insert(id, size, i),
                 Event::Done(ok) => {
                     p.busy = false;
                     if !ok {
@@ -645,7 +645,49 @@ fn utf16_boundary(text: &[u16], limit: usize) -> usize {
         end
     }
 }
-unsafe fn line(dc: HDC, rect: RECT, size: i32, color: u32, s: &str, marks: &[usize]) {
+fn marked_runs<'a>(
+    s: &'a str,
+    marks: &'a [usize],
+    end: usize,
+) -> impl Iterator<Item = std::ops::Range<usize>> + 'a {
+    let mut chars = s.chars().enumerate().peekable();
+    let mut marked = marks.iter().copied().peekable();
+    let mut offset = 0;
+    std::iter::from_fn(move || {
+        while marked.peek().is_some() {
+            let (i, ch) = chars.next()?;
+            let start = offset;
+            offset += ch.len_utf16();
+            if offset > end {
+                return None;
+            }
+            if marked.peek() != Some(&i) {
+                continue;
+            }
+            marked.next();
+            while let Some(&(i, ch)) = chars.peek() {
+                if marked.peek() != Some(&i) || offset + ch.len_utf16() > end {
+                    break;
+                }
+                chars.next();
+                marked.next();
+                offset += ch.len_utf16();
+            }
+            return Some(start..offset);
+        }
+        None
+    })
+}
+#[test]
+fn highlight_runs() {
+    let text = "文📁件：test";
+    assert_eq!(
+        marked_runs(text, &[0, 1, 2, 4, 5, 6], 7).collect::<Vec<_>>(),
+        [0..4, 5..7]
+    );
+    assert_eq!(marked_runs(text, &[0, 1], 2).next(), Some(0..1));
+}
+unsafe fn line(dc: HDC, mut rect: RECT, size: i32, color: u32, s: &str, marks: &[usize]) {
     let width = rect.right - rect.left;
     if s.is_empty() || width <= 0 || rect.top >= rect.bottom {
         return;
@@ -669,6 +711,7 @@ unsafe fn line(dc: HDC, rect: RECT, size: i32, color: u32, s: &str, marks: &[usi
         SelectObject(dc, old);
         return;
     }
+    rect.top += ((rect.bottom - rect.top - bounds.cy) / 2).max(0);
     let mut end = utf16_boundary(&text[..cap], fit.max(0) as usize);
     if end < text.len() {
         let mut ellipsis = zeroed();
@@ -690,42 +733,34 @@ unsafe fn line(dc: HDC, rect: RECT, size: i32, color: u32, s: &str, marks: &[usi
         text.len() as _,
         std::ptr::null(),
     );
-    let accent = crate::ui::colors().accent;
-    SetTextColor(dc, accent);
-    SetDCBrushColor(dc, accent);
-    let mut marked = marks.iter().copied().peekable();
-    let mut start = 0;
-    for (i, c) in s.chars().enumerate() {
-        let next = start + c.len_utf16();
-        if marked.peek().is_none() || next > end {
-            break;
-        }
-        if marked.peek() == Some(&i) {
-            marked.next();
-            let left = rect.left + advances[start];
+    if !marks.is_empty() {
+        let accent = crate::ui::colors().accent;
+        SetTextColor(dc, accent);
+        SetDCBrushColor(dc, accent);
+        let bottom = (rect.top + bounds.cy).min(rect.bottom);
+        for run in marked_runs(s, marks, end) {
+            let left = rect.left + advances[run.start];
             ExtTextOutW(
                 dc,
                 left,
                 rect.top,
                 ETO_CLIPPED,
                 &rect,
-                text[start..].as_ptr(),
-                c.len_utf16() as _,
+                text[run.start..].as_ptr(),
+                run.len() as _,
                 std::ptr::null(),
             );
-            let bottom = (rect.top + bounds.cy).min(rect.bottom);
             FillRect(
                 dc,
                 &RECT {
                     left,
                     top: bottom - (size / 12).max(1),
-                    right: rect.left + advances[next],
+                    right: rect.left + advances[run.end],
                     bottom,
                 },
                 GetStockObject(DC_BRUSH),
             );
         }
-        start = next;
     }
     SelectObject(dc, old);
 }
@@ -791,6 +826,14 @@ unsafe fn glyph(dc: HDC, r: RECT, ch: u16, size: i32) {
     );
     SelectObject(dc, old);
 }
+pub(crate) unsafe fn pill(dc: HDC, r: RECT, radius: i32, color: u32) {
+    let old = SelectObject(dc, GetStockObject(DC_BRUSH));
+    let pen = SelectObject(dc, GetStockObject(NULL_PEN));
+    SetDCBrushColor(dc, color);
+    RoundRect(dc, r.left, r.top, r.right, r.bottom, radius, radius);
+    SelectObject(dc, pen);
+    SelectObject(dc, old);
+}
 pub unsafe fn paint(h: HWND, dc: HDC) {
     let mut rc: RECT = zeroed();
     GetClientRect(h, &mut rc);
@@ -815,7 +858,7 @@ pub unsafe fn paint(h: HWND, dc: HDC) {
         SelectObject(dc, previous);
         DeleteObject(pen);
         let footer = 60 + 50 * p.rows() as i32;
-        SetDCBrushColor(dc, colors.selection);
+        SetDCBrushColor(dc, colors.edge);
         for pos in [54, footer + 3] {
             FillRect(
                 dc,
@@ -856,12 +899,29 @@ pub unsafe fn paint(h: HWND, dc: HDC) {
         };
         line(
             dc,
-            box_at(20, footer + 10, footer + 33),
+            RECT {
+                right: rc.right - scale(if p.hits.len() > 1 { 96 } else { 20 }),
+                ..box_at(22, footer + 4, footer + 36)
+            },
             scale(13),
             colors.muted,
             hint,
             &[],
         );
+        if p.hits.len() > 1 && p.error.is_empty() {
+            let count = format!("{} / {}", p.selected + 1, p.hits.len());
+            line(
+                dc,
+                RECT {
+                    left: rc.right - scale(82),
+                    ..box_at(0, footer + 4, footer + 36)
+                },
+                scale(13),
+                colors.muted,
+                &count,
+                &[],
+            );
+        }
         if !p.error.is_empty() || p.hits.is_empty() {
             let note = if !p.error.is_empty() {
                 p.error.clone()
@@ -884,7 +944,7 @@ pub unsafe fn paint(h: HWND, dc: HDC) {
             };
             line(
                 dc,
-                box_at(20, 75, 110),
+                box_at(22, 60, 110),
                 scale(14),
                 crate::ui::colors().muted,
                 &note,
@@ -895,32 +955,27 @@ pub unsafe fn paint(h: HWND, dc: HDC) {
         for (i, hit) in p.hits.iter().enumerate().skip(p.top).take(p.rows()) {
             let y = 60 + 50 * (i - p.top) as i32;
             if i == p.selected {
-                SetDCBrushColor(dc, colors.selection);
-                let brush = GetStockObject(DC_BRUSH);
-                let old = SelectObject(dc, brush);
-                let pen = SelectObject(dc, GetStockObject(NULL_PEN));
-                RoundRect(
+                pill(
                     dc,
-                    scale(9),
-                    scale(y),
-                    rc.right - scale(9),
-                    scale(y + 49),
-                    scale(14),
-                    scale(14),
+                    RECT {
+                        left: scale(8),
+                        top: scale(y),
+                        right: rc.right - scale(8),
+                        bottom: scale(y + 49),
+                    },
+                    scale(16),
+                    colors.selection,
                 );
-                SelectObject(dc, pen);
-                SelectObject(dc, old);
-
-                SetDCBrushColor(dc, colors.accent);
-                FillRect(
+                pill(
                     dc,
-                    &RECT {
+                    RECT {
                         left: scale(10),
-                        right: scale(13),
                         top: scale(y + 12),
+                        right: scale(14),
                         bottom: scale(y + 37),
                     },
-                    GetStockObject(DC_BRUSH),
+                    scale(4),
+                    colors.accent,
                 );
             }
             let app = &p.rows_data[hit.index];
@@ -935,12 +990,12 @@ pub unsafe fn paint(h: HWND, dc: HDC) {
                 _ => None,
             };
             let icon = target
-                .and_then(|a| p.worker.as_mut().map(|w| w.icon(&a.id)))
+                .and_then(|a| p.worker.as_mut().map(|w| w.icon(&a.id, scale(32))))
                 .unwrap_or_default();
             if icon != 0 {
                 DrawIconEx(
                     dc,
-                    scale(20),
+                    scale(22),
                     scale(y + 9),
                     icon as _,
                     scale(32),
@@ -953,23 +1008,40 @@ pub unsafe fn paint(h: HWND, dc: HDC) {
                 glyph(
                     dc,
                     RECT {
-                        left: scale(20),
+                        left: scale(22),
                         top: scale(y),
                         bottom: scale(y + 49),
-                        right: scale(52),
+                        right: scale(54),
                     },
                     symbol(action, &p.query.raw, app.source == Source::File),
                     scale(22),
                 );
             }
             let text_right = if i < 9 {
-                let mut key = box_at(0, y + 15, y + 39);
+                let mut key = box_at(0, y + 12, y + 38);
                 key.left = rc.right - scale(70);
+                if i == p.selected {
+                    pill(
+                        dc,
+                        RECT {
+                            left: key.left - scale(7),
+                            top: key.top + scale(2),
+                            right: rc.right - scale(22),
+                            bottom: key.bottom - scale(2),
+                        },
+                        scale(10),
+                        colors.bg,
+                    );
+                }
                 line(
                     dc,
                     key,
                     scale(13),
-                    colors.muted,
+                    if i == p.selected {
+                        colors.accent
+                    } else {
+                        colors.muted
+                    },
                     &format!("Alt+{}", i + 1),
                     &[],
                 );
@@ -981,7 +1053,7 @@ pub unsafe fn paint(h: HWND, dc: HDC) {
                 dc,
                 RECT {
                     right: text_right,
-                    ..box_at(66, y + 2, y + 27)
+                    ..box_at(64, y + 1, y + 27)
                 },
                 scale(p.cfg.font),
                 crate::ui::colors().text,
@@ -992,9 +1064,9 @@ pub unsafe fn paint(h: HWND, dc: HDC) {
                 dc,
                 RECT {
                     right: text_right,
-                    ..box_at(66, y + 27, y + 49)
+                    ..box_at(64, y + 25, y + 48)
                 },
-                scale((p.cfg.font - 4).max(12)),
+                scale((p.cfg.font - 4).clamp(13, 14)),
                 crate::ui::colors().muted,
                 &app.id,
                 &[],
@@ -1163,7 +1235,10 @@ unsafe fn execute(h: HWND, a: Option<Action>) {
         }
         Some(Action::Favorite(app)) => {
             PANEL.with_borrow_mut(|p| p.records.favorite(app.id, app.name));
-            back(h);
+            if !back(h) {
+                PANEL.with_borrow_mut(|p| p.search());
+                refresh(h);
+            }
         }
         Some(Action::Pin(id)) => {
             PANEL.with_borrow_mut(|p| {
@@ -1321,7 +1396,59 @@ fn mouse_rows() {
     p.wheel(1200);
     assert_eq!(p.top, 0);
 }
+fn quick_action(app: App, key: u16, shift: bool) -> Option<Action> {
+    match key {
+        VK_D if !shift => Some(Action::Favorite(app)),
+        VK_C if shift && app.source != Source::Packaged => Some(Action::Copy(app)),
+        VK_E if shift && app.source != Source::Packaged => Some(Action::Locate(app)),
+        _ => None,
+    }
+}
+#[test]
+fn quick_keys() {
+    let mut a = App {
+        name: "test".into(),
+        id: "test.exe".into(),
+        alias: String::new(),
+        source: Source::Menu,
+    };
+    assert!(quick_action(a.clone(), VK_C, false).is_none());
+    assert!(matches!(
+        quick_action(a.clone(), VK_C, true),
+        Some(Action::Copy(_))
+    ));
+    assert!(matches!(
+        quick_action(a.clone(), VK_E, true),
+        Some(Action::Locate(_))
+    ));
+    a.source = Source::Packaged;
+    assert!(quick_action(a.clone(), VK_E, true).is_none());
+    assert!(matches!(
+        quick_action(a, VK_D, false),
+        Some(Action::Favorite(_))
+    ));
+}
 pub unsafe fn key(h: HWND, key: u16, alt: bool) -> bool {
+    let shift = GetKeyState(VK_SHIFT as i32) < 0;
+    if !alt && (key == VK_APPS || (shift && key == VK_F10)) {
+        menu(h, None);
+        return true;
+    }
+    if !alt && GetKeyState(VK_CONTROL as i32) < 0 && matches!(key, VK_C | VK_E | VK_D) {
+        let action = PANEL.with_borrow(|p| {
+            if p.overlay.is_some() {
+                return None;
+            }
+            let Action::Open(app) = p.action(p.selected)? else {
+                return None;
+            };
+            quick_action(app, key, shift)
+        });
+        if action.is_some() {
+            execute(h, action);
+            return true;
+        }
+    }
     if !alt && GetKeyState(VK_CONTROL as i32) < 0 && matches!(key, VK_D | VK_DELETE) {
         let clip = PANEL.with_borrow(|p| {
             if p.overlay.is_none() && p.query.raw.trim_start().starts_with(":clip") {
@@ -1671,15 +1798,19 @@ pub unsafe fn menu(h: HWND, mouse: Option<isize>) {
             } else {
                 "收藏 / Star"
             };
-            let entries = ["复制 / Copy", label, "删除 / Delete"]
-                .into_iter()
-                .map(|name| App {
-                    name: name.into(),
-                    id: "剪贴板 / Clipboard".into(),
-                    source: Source::File,
-                    alias: String::new(),
-                })
-                .collect();
+            let entries = [
+                "复制 / Copy",
+                &format!("{label}    Ctrl+D"),
+                "删除 / Delete    Ctrl+Delete",
+            ]
+            .into_iter()
+            .map(|name| App {
+                name: name.into(),
+                id: "剪贴板 / Clipboard".into(),
+                source: Source::File,
+                alias: String::new(),
+            })
+            .collect();
             return Some(Overlay {
                 files: vec![],
                 raw: p.query.raw.clone(),
@@ -1813,9 +1944,20 @@ pub unsafe fn menu(h: HWND, mouse: Option<isize>) {
         let (entries, actions) = options
             .into_iter()
             .map(|(name, action)| {
+                let shortcut = match &action {
+                    Action::Locate(_) => "Ctrl+Shift+E",
+                    Action::Copy(_) => "Ctrl+Shift+C",
+                    Action::Favorite(_) => "Ctrl+D",
+                    _ => "",
+                };
+                let title = if shortcut.is_empty() {
+                    name.to_owned()
+                } else {
+                    format!("{name}     {shortcut}")
+                };
                 (
                     App {
-                        name: name.into(),
+                        name: title,
                         id: app.id.clone(),
                         source: app.source.clone(),
                         alias: String::new(),

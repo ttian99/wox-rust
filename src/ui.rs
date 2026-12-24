@@ -22,32 +22,38 @@ const EDIT: i32 = 100;
 #[derive(Clone, Copy)]
 pub struct Colors {
     pub bg: u32,
+    pub side: u32,
+    pub edge: u32,
     pub text: u32,
     pub muted: u32,
     pub selection: u32,
     pub accent: u32,
 }
-const DARK: Colors = Colors {
-    bg: 0x282320,
+pub const DARK: Colors = Colors {
+    bg: 0x281f19,
+    side: 0x332922,
+    edge: 0x524337,
     text: 0xfffaf8,
     muted: 0xdacdc4,
-    selection: 0x59412f,
-    accent: 0x82ddff,
+    selection: 0x60432a,
+    accent: 0xffd193,
 };
 const LIGHT: Colors = Colors {
-    bg: 0xfffcfa,
+    bg: 0xfffefd,
+    side: 0xfbf6f1,
+    edge: 0xe9e0d7,
     text: 0x30241a,
     muted: 0x695342,
-    selection: 0xffebd9,
-    accent: 0xa04c00,
+    selection: 0xffeddb,
+    accent: 0xb55108,
 };
 thread_local! {static COLORS:std::cell::Cell<Colors>=const{std::cell::Cell::new(DARK)};}
 pub fn colors() -> Colors {
     COLORS.get()
 }
-fn update_theme() {
+pub fn palette(mode: u8) -> Colors {
     use winreg::{RegKey, enums::*};
-    let mode = crate::panel::appearance(|cfg| cfg.theme);
+
     let light = mode == 1
         || (mode == 0
             && RegKey::predef(HKEY_CURRENT_USER)
@@ -55,10 +61,50 @@ fn update_theme() {
                 .and_then(|k| k.get_value::<u32, _>("AppsUseLightTheme"))
                 .unwrap_or(0)
                 != 0);
-    COLORS.set(if light { LIGHT } else { DARK });
+    if light { LIGHT } else { DARK }
+}
+pub unsafe fn frame(h: HWND, c: Colors) {
+    use windows_sys::Win32::Graphics::Dwm::*;
+    let dark = (c.bg == DARK.bg) as u32;
+    for (attr, value) in [
+        (DWMWA_USE_IMMERSIVE_DARK_MODE, dark),
+        (DWMWA_BORDER_COLOR, c.edge),
+    ] {
+        DwmSetWindowAttribute(h, attr as _, (&value as *const u32).cast(), 4);
+    }
+}
+unsafe fn update_theme(h: HWND) {
+    let c = palette(crate::panel::appearance(|cfg| cfg.theme));
+    COLORS.set(c);
+    frame(h, c);
+}
+#[test]
+fn contrast() {
+    fn lum(c: u32) -> f64 {
+        let channel = |n: u32| {
+            let v = ((c >> n) & 255) as f64 / 255.;
+            if v <= 0.04045 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * channel(0) + 0.7152 * channel(8) + 0.0722 * channel(16)
+    }
+    for c in [palette(1), palette(2)] {
+        for bg in [c.bg, c.selection, c.side] {
+            for fg in [c.text, c.muted, c.accent] {
+                let (a, b) = (lum(bg), lum(fg));
+                assert!(
+                    (a.max(b) + 0.05) / (a.min(b) + 0.05) >= 4.5,
+                    "{bg:x} {fg:x}"
+                );
+            }
+        }
+    }
 }
 unsafe fn show(h: HWND) {
-    update_theme();
+    update_theme(h);
     InvalidateRect(h, null(), 1);
     InvalidateRect(GetDlgItem(h, EDIT), null(), 1);
     let opacity = crate::panel::appearance(|cfg| cfg.opacity);
@@ -222,9 +268,9 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
             let margin = 18 * d / 96;
             MoveWindow(
                 GetDlgItem(h, EDIT),
-                60 * d / 96,
-                14 * d / 96,
-                r.right - margin - 60 * d / 96,
+                64 * d / 96,
+                (54 - crate::panel::edit_size() - 14) * d / 192,
+                (r.right - margin - 64 * d / 96).max(1),
                 38 * d / 96,
                 1,
             );
@@ -274,7 +320,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
                     SWP_NOACTIVATE | SWP_NOZORDER,
                 );
             }
-            update_theme();
+            update_theme(h);
             InvalidateRect(h, null(), 1);
             InvalidateRect(GetDlgItem(h, EDIT), null(), 1);
         }
@@ -462,6 +508,14 @@ unsafe fn create_window() -> (HWND, HWND) {
     );
     assert!(!h.is_null());
     use windows_sys::Win32::Graphics::Dwm::*;
+    // Keep the class shadow as a fallback on systems without DWM composition.
+    let margins = windows_sys::Win32::UI::Controls::MARGINS {
+        cxLeftWidth: 1,
+        cxRightWidth: 1,
+        cyTopHeight: 1,
+        cyBottomHeight: 1,
+    };
+    DwmExtendFrameIntoClientArea(h, &margins);
     let corner = DWMWCP_ROUND;
     DwmSetWindowAttribute(
         h,
@@ -485,6 +539,12 @@ unsafe fn create_window() -> (HWND, HWND) {
     );
     assert!(!edit.is_null());
     SetWindowSubclass(edit, Some(input_proc), 1, 0);
+    SendMessageW(
+        edit,
+        WM_SETFONT,
+        GetWindowLongPtrW(h, GWLP_USERDATA) as _,
+        0,
+    );
     SendMessageW(edit, 0xc5, 1024, 0);
     (h, edit)
 }

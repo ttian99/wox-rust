@@ -55,7 +55,7 @@ pub enum Event {
     Files(u64, Result<Vec<String>, i32>),
     Snapshot(Vec<App>),
     Done(bool),
-    Icon(String, Icon),
+    Icon(String, IconSize, Icon),
 }
 pub struct Icon(pub usize);
 impl Drop for Icon {
@@ -67,7 +67,34 @@ impl Drop for Icon {
         }
     }
 }
-fn load_icon(id: &str) -> Icon {
+#[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum IconSize {
+    #[default]
+    Normal,
+    Large,
+    Jumbo,
+}
+impl IconSize {
+    fn for_pixels(px: i32) -> Self {
+        match px {
+            ..=32 => Self::Normal,
+            33..=48 => Self::Large,
+            _ => Self::Jumbo,
+        }
+    }
+}
+#[test]
+fn icon_scaling() {
+    for (px, size) in [
+        (32, IconSize::Normal),
+        (40, IconSize::Large),
+        (48, IconSize::Large),
+        (64, IconSize::Jumbo),
+    ] {
+        assert_eq!(IconSize::for_pixels(px), size);
+    }
+}
+fn load_icon(id: &str, size: IconSize) -> Icon {
     let path: Vec<u16> = id.encode_utf16().chain([0]).collect();
     unsafe {
         let mut info: SHFILEINFOW = std::mem::zeroed();
@@ -84,9 +111,17 @@ fn load_icon(id: &str) -> Icon {
             if found != 0 {
                 use windows::Win32::UI::{
                     Controls::{IImageList, ILD_TRANSPARENT},
-                    Shell::{SHGetImageList, SHIL_EXTRALARGE},
+                    Shell::{SHGetImageList, SHIL_EXTRALARGE, SHIL_JUMBO},
                 };
-                if let Ok(icon) = SHGetImageList::<IImageList>(SHIL_EXTRALARGE as _)
+                if size == IconSize::Normal && !info.hIcon.is_null() {
+                    return Icon(info.hIcon as _);
+                }
+                let list = if size == IconSize::Jumbo {
+                    SHIL_JUMBO
+                } else {
+                    SHIL_EXTRALARGE
+                };
+                if let Ok(icon) = SHGetImageList::<IImageList>(list as _)
                     .and_then(|list| list.GetIcon(info.iIcon, ILD_TRANSPARENT.0))
                 {
                     if !info.hIcon.is_null() {
@@ -176,7 +211,8 @@ pub struct Worker {
     pub files: mpsc::Sender<(u64, String)>,
     pub rx: Receiver<Event>,
     refresh: SyncSender<()>,
-    icons: SyncSender<String>,
+    icons: SyncSender<(String, IconSize)>,
+    icon_size: IconSize,
     order: std::collections::VecDeque<String>,
     cache: HashMap<String, Option<Icon>>,
 }
@@ -204,7 +240,7 @@ impl Worker {
             }
         });
         let (refresh, requests) = mpsc::sync_channel(1);
-        let (icons, jobs) = mpsc::sync_channel::<String>(12);
+        let (icons, jobs) = mpsc::sync_channel::<(String, IconSize)>(12);
         let (files, queries) = mpsc::channel::<(u64, String)>();
         let reply = tx.clone();
         let signal = wake.clone();
@@ -261,9 +297,9 @@ impl Worker {
             unsafe {
                 CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as _);
             }
-            for id in jobs {
-                let icon = load_icon(&id);
-                if send.send(Event::Icon(id, icon)).is_err() {
+            for (id, size) in jobs {
+                let icon = load_icon(&id, size);
+                if send.send(Event::Icon(id, size, icon)).is_err() {
                     break;
                 }
                 notify()
@@ -331,6 +367,7 @@ impl Worker {
             rx,
             refresh,
             icons,
+            icon_size: Default::default(),
             order: Default::default(),
             cache: HashMap::new(),
         }
@@ -338,12 +375,18 @@ impl Worker {
     pub fn rebuild(&self) {
         let _ = self.refresh.try_send(());
     }
-    pub fn insert(&mut self, id: String, i: Icon) {
-        if self.cache.contains_key(&id) {
+    pub fn insert(&mut self, id: String, size: IconSize, i: Icon) {
+        if self.icon_size == size && self.cache.contains_key(&id) {
             self.cache.insert(id, Some(i));
         }
     }
-    pub fn icon(&mut self, id: &str) -> usize {
+    pub fn icon(&mut self, id: &str, px: i32) -> usize {
+        let size = IconSize::for_pixels(px);
+        if self.icon_size != size {
+            self.order.clear();
+            self.cache.clear();
+            self.icon_size = size;
+        }
         if let Some(i) = self.cache.get(id) {
             if let Some(pos) = self.order.iter().position(|x| x == id) {
                 let key = self.order.remove(pos).unwrap();
@@ -352,8 +395,8 @@ impl Worker {
             return i.as_ref().map_or(0, |i| i.0);
         }
 
-        if self.icons.try_send(id.to_owned()).is_ok() {
-            if self.cache.len() >= 96 {
+        if self.icons.try_send((id.to_owned(), size)).is_ok() {
+            if self.cache.len() >= if size == IconSize::Jumbo { 32 } else { 96 } {
                 if let Some(old) = self.order.pop_front() {
                     self.cache.remove(&old);
                 }

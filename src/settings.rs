@@ -85,6 +85,15 @@ const PAGES: [&[i32]; 7] = [
     &[86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97],
     &[130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140],
 ];
+unsafe fn cycle_page(h: HWND, backward: bool) {
+    let n = PAGES.len();
+    let current = (0..n)
+        .position(|i| GetWindowLongPtrW(GetDlgItem(h, 40 + i as i32), GWLP_USERDATA) != 0)
+        .unwrap_or(0);
+    let id = 40 + (current + if backward { n - 1 } else { 1 }) % n;
+    page(h, id);
+    SetFocus(GetDlgItem(h, id as i32));
+}
 unsafe fn page(h: HWND, id: usize) {
     for (i, controls) in PAGES.iter().enumerate() {
         let active = id == 40 + i;
@@ -280,6 +289,7 @@ unsafe fn populate(h: HWND, c: &Config) {
     for (id, n) in [(12, c.mode), (35, c.theme)] {
         SendDlgItemMessageW(h, id, CB_SETCURSEL, n as _, 0);
     }
+    repaint_theme(h, c.theme);
     preview(h);
 }
 unsafe fn transfer(h: HWND, id: usize) -> Result<(), String> {
@@ -407,25 +417,58 @@ unsafe fn save(h: HWND) -> Result<(), String> {
     DestroyWindow(h);
     Ok(())
 }
+thread_local! {static THEME:Cell<crate::ui::Colors>=const{Cell::new(crate::ui::DARK)};}
+unsafe fn repaint_theme(h: HWND, mode: u8) {
+    let c = crate::ui::palette(mode);
+    THEME.set(c);
+    crate::ui::frame(h, c);
+    RedrawWindow(
+        h,
+        null(),
+        null_mut(),
+        RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN,
+    );
+}
 unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
     match m {
+        WM_SETTINGCHANGE | WM_THEMECHANGED => {
+            let mode = SendDlgItemMessageW(h, 35, CB_GETCURSEL, 0, 0);
+            if mode == 0 {
+                repaint_theme(h, 0);
+            }
+            0
+        }
         WM_DRAWITEM if (40..=46).contains(&a) => {
             let item = &*(b as *const windows_sys::Win32::UI::Controls::DRAWITEMSTRUCT);
             let active = GetWindowLongPtrW(item.hwndItem, GWLP_USERDATA) != 0;
             let dc = item.hDC;
             let mut r = item.rcItem;
             let gap = GetDpiForWindow(h) as i32 * 14 / 96;
-            SetDCBrushColor(dc, if active { 0xf9e8d5 } else { 0xf9f5f1 });
+            SetDCBrushColor(
+                dc,
+                if active {
+                    THEME.get().selection
+                } else {
+                    THEME.get().side
+                },
+            );
             FillRect(dc, &r, GetStockObject(DC_BRUSH));
             if active {
                 let mut bar = r;
                 bar.right = bar.left + gap / 4;
-                SetDCBrushColor(dc, 0xc57622);
+                SetDCBrushColor(dc, THEME.get().accent);
                 FillRect(dc, &bar, GetStockObject(DC_BRUSH));
             }
             let font = SelectObject(dc, GetWindowLongPtrW(h, GWLP_USERDATA) as _);
             SetBkMode(dc, TRANSPARENT as _);
-            SetTextColor(dc, if active { 0x994a0a } else { 0x604c3b });
+            SetTextColor(
+                dc,
+                if active {
+                    THEME.get().accent
+                } else {
+                    THEME.get().text
+                },
+            );
             r.left += gap;
             let mut title = wide(&text(h, a as i32));
             DrawTextW(
@@ -441,29 +484,111 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
             }
             1
         }
+        WM_DRAWITEM => {
+            let item = &*(b as *const windows_sys::Win32::UI::Controls::DRAWITEMSTRUCT);
+            let dc = item.hDC;
+            let c = THEME.get();
+            let mut r = item.rcItem;
+            let primary = a == 1;
+            let down = item.itemState & 1 != 0;
+            let disabled = item.itemState & 4 != 0;
+            let radius = GetDpiForWindow(h) as i32 * 10 / 96;
+            SetDCBrushColor(dc, c.bg);
+            FillRect(dc, &r, GetStockObject(DC_BRUSH));
+            panel::pill(dc, r, radius, if primary { c.accent } else { c.edge });
+            InflateRect(&mut r, -1, -1);
+            panel::pill(
+                dc,
+                r,
+                radius,
+                if down {
+                    c.selection
+                } else if primary {
+                    c.accent
+                } else {
+                    c.side
+                },
+            );
+            let old = SelectObject(dc, GetWindowLongPtrW(h, GWLP_USERDATA) as _);
+            SetTextColor(
+                dc,
+                if disabled {
+                    c.muted
+                } else if primary && !down {
+                    c.bg
+                } else {
+                    c.text
+                },
+            );
+            SetBkMode(dc, TRANSPARENT as _);
+            let mut title = wide(&text(h, a as i32));
+            DrawTextW(
+                dc,
+                title.as_mut_ptr(),
+                -1,
+                &mut r,
+                DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_NOPREFIX,
+            );
+            SelectObject(dc, old);
+            if item.itemState & 16 != 0 {
+                InflateRect(&mut r, -3, -3);
+                DrawFocusRect(dc, &r);
+            }
+            1
+        }
         WM_ERASEBKGND => {
             let mut r = std::mem::zeroed();
             GetClientRect(h, &mut r);
-            FillRect(a as _, &r, GetSysColorBrush(COLOR_BTNFACE));
-            r.right = GetDpiForWindow(h) as i32 * 152 / 96;
-            SetDCBrushColor(a as _, 0xf9f5f1);
+            SetDCBrushColor(a as _, THEME.get().bg);
             FillRect(a as _, &r, GetStockObject(DC_BRUSH));
+            r.right = GetDpiForWindow(h) as i32 * 152 / 96;
+            SetDCBrushColor(a as _, THEME.get().side);
+            FillRect(a as _, &r, GetStockObject(DC_BRUSH));
+            let d = GetDpiForWindow(h) as i32;
+            let left = r.right + 24 * d / 96;
+            GetClientRect(h, &mut r);
+            SetDCBrushColor(a as _, THEME.get().edge);
+            for y in [64, 460] {
+                let top = y * d / 96;
+                FillRect(
+                    a as _,
+                    &RECT {
+                        left,
+                        top,
+                        right: r.right - 24 * d / 96,
+                        bottom: top + 1,
+                    },
+                    GetStockObject(DC_BRUSH),
+                );
+            }
             1
         }
-        WM_CTLCOLORSTATIC if matches!(GetDlgCtrlID(b as _), 60..=63) => {
+        WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX | WM_CTLCOLORBTN => {
+            let c = THEME.get();
             let id = GetDlgCtrlID(b as _);
-            let bg = if id >= 62 {
-                0xf9f5f1
+            let bg = if matches!(id, 62 | 63) || m == WM_CTLCOLOREDIT || m == WM_CTLCOLORLISTBOX {
+                c.side
             } else {
-                GetSysColor(COLOR_BTNFACE)
+                c.bg
             };
-            SetBkColor(a as _, bg);
             SetDCBrushColor(a as _, bg);
-            SetTextColor(a as _, if id == 60 { 0x685743 } else { 0x934605 });
+            SetBkColor(a as _, bg);
+            SetTextColor(
+                a as _,
+                match id {
+                    60 | 64 | 65 => c.muted,
+                    61 | 62 => c.accent,
+                    _ => c.text,
+                },
+            );
             GetStockObject(DC_BRUSH) as _
         }
         WM_COMMAND => {
             let result = match a & 65535 {
+                35 if a >> 16 == CBN_SELCHANGE as usize => {
+                    repaint_theme(h, SendDlgItemMessageW(h, 35, CB_GETCURSEL, 0, 0) as u8);
+                    Ok(())
+                }
                 40..=46 => {
                     page(h, a & 65535);
                     Ok(())
@@ -503,7 +628,27 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
     }
 }
 pub unsafe fn dialog(msg: &MSG) -> bool {
-    !WINDOW.get().is_null() && IsDialogMessageW(WINDOW.get(), msg) != 0
+    let h = WINDOW.get();
+    if h.is_null() {
+        return false;
+    }
+    if msg.message == WM_KEYDOWN
+        && (msg.hwnd == h || IsChild(h, msg.hwnd) != 0)
+        && GetKeyState(VK_CONTROL as i32) < 0
+    {
+        match msg.wParam as u16 {
+            VK_TAB => {
+                cycle_page(h, GetKeyState(VK_SHIFT as i32) < 0);
+                return true;
+            }
+            VK_S => {
+                SendMessageW(h, WM_COMMAND, 1, 0);
+                return true;
+            }
+            _ => {}
+        }
+    }
+    IsDialogMessageW(h, msg) != 0
 }
 pub unsafe fn show(owner: HWND) {
     if !WINDOW.get().is_null() {
@@ -526,6 +671,15 @@ pub unsafe fn show(owner: HWND) {
     };
     RegisterClassW(&wc);
     let style = WS_CAPTION | WS_SYSMENU;
+    let mut cursor = std::mem::zeroed();
+    GetCursorPos(&mut cursor);
+    let mut monitor: MONITORINFO = std::mem::zeroed();
+    monitor.cbSize = std::mem::size_of::<MONITORINFO>() as _;
+    GetMonitorInfoW(
+        MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST),
+        &mut monitor,
+    );
+    let work = monitor.rcWork;
     let h = CreateWindowExW(
         0,
         class,
@@ -535,8 +689,8 @@ pub unsafe fn show(owner: HWND) {
             w!("Wox Rust · 设置")
         },
         style,
-        CW_USEDEFAULT,
-        CW_USEDEFAULT,
+        work.left + 8,
+        work.top + 8,
         0,
         0,
         owner,
@@ -556,14 +710,14 @@ pub unsafe fn show(owner: HWND) {
         right: px(772),
         bottom: px(520),
     };
-    AdjustWindowRectEx(&mut r, style, 0, 0);
+    windows_sys::Win32::UI::HiDpi::AdjustWindowRectExForDpi(&mut r, style, 0, 0, d as _);
     let width = r.right - r.left;
     let height = r.bottom - r.top;
     SetWindowPos(
         h,
         HWND_TOP,
-        (GetSystemMetrics(0) - width) / 2,
-        ((GetSystemMetrics(1) - height) / 2).max(0),
+        work.left + ((work.right - work.left - width) / 2).max(0),
+        work.top + ((work.bottom - work.top - height) / 2).max(0),
         width,
         height,
         0,
@@ -586,6 +740,11 @@ pub unsafe fn show(owner: HWND) {
     );
     SetWindowLongPtrW(h, GWLP_USERDATA, font as _);
     let add = |id: i32, kind: &str, title: &str, x, y, width, height, extra: u32| {
+        let extra = if kind == "BUTTON" && extra <= 1 {
+            BS_OWNERDRAW as u32
+        } else {
+            extra
+        };
         let child = CreateWindowExW(
             0,
             wide(kind).as_ptr(),
@@ -611,7 +770,17 @@ pub unsafe fn show(owner: HWND) {
     let logo = add(63, "STATIC", "", 18, 24, 26, 26, 3 | 0x40);
     SendMessageW(logo, 0x170, crate::ui::app_icon(px(26)) as _, 0);
     let brand = add(62, "STATIC", "Wox Rust", 52, 26, 96, 30, 0);
-    let title = add(61, "STATIC", "", 24, 24, 500, 36, 0);
+    let title = add(61, "STATIC", "", 24, 24, 388, 36, 0);
+    add(
+        65,
+        "STATIC",
+        concat!("v", env!("CARGO_PKG_VERSION")),
+        502,
+        30,
+        94,
+        24,
+        2,
+    );
     let heading = CreateFontW(
         -px(19),
         0,
@@ -890,12 +1059,25 @@ pub unsafe fn show(owner: HWND) {
     );
     add(114, "BUTTON", label("删除", "Delete"), 492, 334, 104, 34, 0);
     WEB.list(h);
-    add(60, "STATIC", "", 24, 420, 570, 44, 0);
+    add(60, "STATIC", "", 24, 426, 570, 36, 0);
+    add(
+        64,
+        "STATIC",
+        label(
+            "Ctrl+Tab  切换分类     Ctrl+S  保存",
+            "Ctrl+Tab  Switch page     Ctrl+S  Save",
+        ),
+        24,
+        474,
+        330,
+        26,
+        0,
+    );
     add(1, "BUTTON", label("保存", "Save"), 382, 466, 100, 34, 1);
     add(2, "BUTTON", label("取消", "Cancel"), 496, 466, 100, 34, 0);
     caption(
         81,
-        label("搜索窗口主题", "Search window theme"),
+        label("主题（即时预览）", "Theme (live preview)"),
         24,
         82,
         270,
@@ -942,7 +1124,7 @@ pub unsafe fn show(owner: HWND) {
     caption(
         85,
         label(
-            "默认宽度 800，字号 17，不透明度 100%。保存后再次唤起生效。",
+            "可在设置中预览主题。保存后，搜索窗口下次唤起时生效。",
             "Defaults 800 / 17 / 100%. Save and reopen to apply.",
         ),
         24,
@@ -1123,6 +1305,7 @@ pub unsafe fn show(owner: HWND) {
     );
     add(134, "BUTTON", label("删除", "Delete"), 492, 310, 104, 32, 0);
     PLUGIN.list(h);
+    repaint_theme(h, c.theme);
     page(h, 40);
     preview(h);
     if cfg!(test) && owner.is_null() {
@@ -1166,7 +1349,19 @@ fn preferences_roundtrip() {
         show(null_mut());
         let h = WINDOW.get();
         assert!(!h.is_null());
+        cycle_page(h, true);
+        assert_eq!(text(h, 61), text(h, 46));
+        cycle_page(h, false);
+        assert_eq!(text(h, 61), text(h, 40));
         let original = panel::config().0;
+        for (mode, name) in [(1, "general-light"), (2, "general-dark")] {
+            SendDlgItemMessageW(h, 35, CB_SETCURSEL, mode, 0);
+            SendMessageW(h, WM_COMMAND, 35 | ((CBN_SELCHANGE as usize) << 16), 0);
+            assert_eq!(THEME.get().bg, crate::ui::palette(mode as u8).bg);
+            crate::ui::desktop_test::snapshot(h, name);
+        }
+        SendDlgItemMessageW(h, 35, CB_SETCURSEL, original.theme as usize, 0);
+        repaint_theme(h, original.theme);
         assert_eq!(read(h).unwrap(), original);
         SetDlgItemTextW(h, 91, w!("site"));
         SetDlgItemTextW(h, 92, w!("https://example.org"));
@@ -1210,6 +1405,7 @@ fn preferences_roundtrip() {
         assert!(read(h).unwrap().plugins.is_empty());
         for i in [46, 41, 43, 45, 44, 40, 42] {
             SendMessageW(h, WM_COMMAND, i, 0);
+            crate::ui::desktop_test::snapshot(h, &format!("settings-{i}"));
             for (j, ids) in PAGES.iter().enumerate() {
                 for id in *ids {
                     let control = GetDlgItem(h, *id);
