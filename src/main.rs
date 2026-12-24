@@ -1,4 +1,5 @@
 #![windows_subsystem = "windows"]
+mod clips;
 mod core;
 mod platform;
 mod providers;

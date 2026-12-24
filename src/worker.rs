@@ -98,6 +98,54 @@ fn load_icon(id: &str) -> Icon {
         Icon(info.hIcon as _)
     }
 }
+pub fn navigation(raw: &str) -> Option<&str> {
+    raw.trim_start().strip_prefix("cd ").map(str::trim)
+}
+fn folders(raw: &str) -> Result<Vec<String>, i32> {
+    use std::path::Path;
+    let home = std::env::var("USERPROFILE").unwrap_or_default();
+    let path = Path::new(if raw.is_empty() || raw == "~" {
+        home.as_str()
+    } else {
+        raw
+    });
+    if !path.is_absolute() {
+        return Err(1);
+    }
+    let (dir, prefix) = if path.is_dir() {
+        (path, String::new())
+    } else {
+        (
+            path.parent().ok_or(1)?,
+            path.file_name().ok_or(1)?.to_string_lossy().to_lowercase(),
+        )
+    };
+    let mut children = Vec::new();
+    for item in fs::read_dir(dir).map_err(|_| 1)?.flatten() {
+        if item
+            .file_name()
+            .to_string_lossy()
+            .to_lowercase()
+            .starts_with(&prefix)
+            && item.file_type().is_ok_and(|t| t.is_dir())
+        {
+            children.push(item.path().display().to_string());
+        }
+    }
+    children.sort_by_key(|s| s.to_lowercase());
+    children.truncate(100);
+    if prefix.is_empty() {
+        children.insert(0, dir.display().to_string());
+    }
+    Ok(children)
+}
+#[test]
+fn browse_folders() {
+    let root = std::env::current_dir().unwrap();
+    let rows = folders(&root.join("sr").display().to_string()).unwrap();
+    assert!(rows.contains(&root.join("src").display().to_string()));
+    assert!(folders("relative").is_err());
+}
 pub struct Worker {
     pub files: mpsc::Sender<(u64, String)>,
     pub rx: Receiver<Event>,
@@ -120,18 +168,22 @@ impl Worker {
                 if q.trim().is_empty() {
                     continue;
                 }
-                #[cfg(feature = "everything")]
-                let result = crate::platform::windows::lookup(&q, seq as u32);
-                #[cfg(not(feature = "everything"))]
-                let result = Err(20);
-                let path = std::path::Path::new(q.trim());
-                let result = if path.is_absolute() && path.is_dir() {
-                    let mut rows: Vec<String> = result.unwrap_or_default();
-                    rows.insert(0, q.trim().to_owned());
-                    rows.truncate(30);
-                    Ok(rows)
+                let result = if let Some(path) = navigation(&q) {
+                    folders(path)
                 } else {
-                    result
+                    #[cfg(feature = "everything")]
+                    let result = crate::platform::windows::lookup(&q, seq as u32);
+                    #[cfg(not(feature = "everything"))]
+                    let result = Err(20);
+                    let path = std::path::Path::new(q.trim());
+                    if path.is_absolute() && path.is_dir() {
+                        let mut rows: Vec<String> = result.unwrap_or_default();
+                        rows.insert(0, q.trim().to_owned());
+                        rows.truncate(30);
+                        Ok(rows)
+                    } else {
+                        result
+                    }
                 };
                 if reply.send(Event::Files(seq, result)).is_err() {
                     break;

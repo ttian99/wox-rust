@@ -74,12 +74,15 @@ unsafe fn preview(h: HWND) {
     };
     SetDlgItemTextW(h, 60, wide(&msg).as_ptr());
 }
-const PAGES: [&[i32]; 5] = [
-    &[10, 11, 12, 20, 21, 22, 23, 3, 70, 71, 72, 73],
+const PAGES: [&[i32]; 6] = [
+    &[
+        10, 11, 12, 20, 21, 22, 23, 50, 51, 52, 53, 3, 70, 71, 72, 73,
+    ],
     &[24, 25, 26, 27, 28, 29, 74],
     &[31, 32, 33, 34, 75, 76, 77, 78],
     &[30, 4, 79, 80],
     &[35, 81, 36, 37, 38, 82, 83, 84, 85],
+    &[39, 86, 87],
 ];
 unsafe fn page(h: HWND, id: usize) {
     for (i, controls) in PAGES.iter().enumerate() {
@@ -90,16 +93,20 @@ unsafe fn page(h: HWND, id: usize) {
         }
     }
 }
-unsafe fn browse(h: HWND) -> Result<(), String> {
+unsafe fn choose(h: HWND, folder: bool) -> Result<Option<String>, String> {
     use windows::Win32::{System::Com::*, UI::Shell::*};
     let dialog: IFileOpenDialog =
         CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).map_err(|e| e.to_string())?;
     dialog
-        .SetOptions(FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM)
+        .SetOptions(if folder {
+            FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM
+        } else {
+            FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM
+        })
         .map_err(|e| e.to_string())?;
     if let Err(e) = dialog.Show(Some(windows::Win32::Foundation::HWND(h))) {
         if e.code().0 as u32 == 0x800704c7 {
-            return Ok(());
+            return Ok(None);
         }
         return Err(e.to_string());
     }
@@ -110,10 +117,88 @@ unsafe fn browse(h: HWND) -> Result<(), String> {
     let path = p.to_string();
     CoTaskMemFree(Some(p.0.cast()));
     let path = path.map_err(|e| e.to_string())?;
+    Ok(Some(path))
+}
+unsafe fn browse(h: HWND) -> Result<(), String> {
+    let Some(path) = choose(h, true)? else {
+        return Ok(());
+    };
     let mut folders = lines(&text(h, 31));
     if !folders.iter().any(|s| s.eq_ignore_ascii_case(&path)) {
         folders.push(path);
         SetDlgItemTextW(h, 31, wide(&folders.join("\r\n")).as_ptr());
+    }
+    Ok(())
+}
+unsafe fn populate(h: HWND, c: &Config) {
+    for (id, value) in [
+        (10, c.hotkey.clone()),
+        (11, c.rows.to_string()),
+        (30, config::render(c)),
+        (31, c.index.folders.join("\r\n")),
+        (32, c.index.depth.to_string()),
+        (33, c.index.exclude.join("\r\n")),
+        (36, c.width.to_string()),
+        (37, c.font.to_string()),
+        (38, c.opacity.to_string()),
+        (39, c.aliases.clone()),
+    ] {
+        SetDlgItemTextW(h, id, wide(&value).as_ptr());
+    }
+    for (id, on) in [
+        (20, c.english),
+        (22, c.pinyin),
+        (24, c.files),
+        (25, c.programs),
+        (26, c.web),
+        (28, c.calculator),
+        (29, c.links),
+    ] {
+        check(h, id, on)
+    }
+    for (id, n) in [(12, c.mode), (35, c.theme)] {
+        SendDlgItemMessageW(h, id, CB_SETCURSEL, n as _, 0);
+    }
+    preview(h);
+}
+unsafe fn transfer(h: HWND, id: usize) -> Result<(), String> {
+    use std::path::PathBuf;
+    if id == 51 {
+        let c = read(h)?;
+        if let Some(dir) = choose(h, true)? {
+            let path = c.export(std::path::Path::new(&dir))?;
+            MessageBoxW(
+                h,
+                wide(&path.display().to_string()).as_ptr(),
+                w!("已导出 / Exported"),
+                MB_OK,
+            );
+        }
+        return Ok(());
+    }
+    let path = if id == 53 {
+        crate::worker::home().join("settings.bak")
+    } else {
+        let Some(path) = choose(h, false)? else {
+            return Ok(());
+        };
+        PathBuf::from(path)
+    };
+    let c = Config::transfer(&path)?;
+    let msg = format!(
+        "{}\n{} · {} 个快捷命令 / aliases\n仅导入可信配置。保留本机启动、CMD、剪贴板和历史开关。保存后生效。\nImport trusted settings only. Startup, CMD, clipboard and logging stay local. Save to apply.",
+        path.display(),
+        c.hotkey,
+        c.aliases.lines().count()
+    );
+    if MessageBoxW(
+        h,
+        wide(&msg).as_ptr(),
+        w!("导入 / Import"),
+        MB_OKCANCEL | MB_DEFBUTTON2,
+    ) == IDOK
+    {
+        populate(h, &c)
     }
     Ok(())
 }
@@ -141,6 +226,8 @@ unsafe fn read(h: HWND) -> Result<Config, String> {
         shell: checked(h, 27),
         calculator: checked(h, 28),
         links: checked(h, 29),
+        clips: checked(h, 50),
+        aliases: text(h, 39),
         templates: config::templates(&text(h, 30))?,
     };
     c.validate()?;
@@ -156,7 +243,13 @@ unsafe fn save(h: HWND) -> Result<(), String> {
     if change && RegisterHotKey(owner, next, mods, key) == 0 {
         return Err("热键已被占用 / Shortcut unavailable".into());
     }
+    let enabling = c.clips && !old.clips;
     let result = (|| {
+        if enabling
+            && windows_sys::Win32::System::DataExchange::AddClipboardFormatListener(owner) == 0
+        {
+            return Err("无法监听剪贴板 / Clipboard unavailable".into());
+        }
         if c.startup != old.startup {
             config::autostart(c.startup).map_err(|e| e.to_string())?
         }
@@ -169,6 +262,9 @@ unsafe fn save(h: HWND) -> Result<(), String> {
         Ok(())
     })();
     if result.is_err() {
+        if enabling {
+            windows_sys::Win32::System::DataExchange::RemoveClipboardFormatListener(owner);
+        }
         if change {
             UnregisterHotKey(owner, next);
         }
@@ -186,11 +282,12 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
     match m {
         WM_COMMAND => {
             let result = match a & 65535 {
-                40..=44 => {
+                40..=45 => {
                     page(h, a & 65535);
                     Ok(())
                 }
                 34 => browse(h),
+                51..=53 => transfer(h, a & 65535),
                 1 => save(h),
                 3 => import(h, false),
                 4 => import(h, true),
@@ -200,7 +297,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
                 }
                 _ => Ok(()),
             };
-            if (3..=38).contains(&(a & 65535)) {
+            if (3..=39).contains(&(a & 65535)) {
                 preview(h)
             }
             if let Err(e) = result {
@@ -323,6 +420,7 @@ pub unsafe fn show(owner: HWND) {
         label("程序目录", "App folders"),
         label("网页模板", "Web"),
         label("外观", "Appearance"),
+        label("快捷命令", "Aliases"),
     ]
     .iter()
     .enumerate()
@@ -331,9 +429,9 @@ pub unsafe fn show(owner: HWND) {
             40 + i as i32,
             "BUTTON",
             title,
-            20 + i as i32 * 116,
+            20 + i as i32 * 96,
             18,
-            116,
+            96,
             36,
             (BS_PUSHLIKE | BS_CHECKBOX) as u32,
         );
@@ -603,6 +701,71 @@ pub unsafe fn show(owner: HWND) {
         340,
         574,
     );
+    caption(
+        86,
+        label(
+            "每行一个别名和目标，输入 @别名 使用",
+            "One alias and target per line. Type @alias to launch.",
+        ),
+        24,
+        82,
+        570,
+    );
+    caption(
+        87,
+        label(
+            r"示例   docs C:\Docs    或    hello > echo hello",
+            r"Examples   docs C:\Docs    or    hello > echo hello",
+        ),
+        24,
+        112,
+        570,
+    );
+    add(39, "EDIT", &c.aliases, 24, 144, 572, 244, multi);
+    add(
+        50,
+        "BUTTON",
+        label(
+            "剪贴板历史（仅内存，30 条）",
+            "Clipboard history (30 in memory)",
+        ),
+        252,
+        350,
+        338,
+        32,
+        3,
+    );
+    check(h, 50, c.clips);
+    add(
+        51,
+        "BUTTON",
+        label("导出配置", "Export"),
+        24,
+        388,
+        154,
+        28,
+        0,
+    );
+    add(
+        52,
+        "BUTTON",
+        label("导入配置", "Import"),
+        186,
+        388,
+        154,
+        28,
+        0,
+    );
+    add(
+        53,
+        "BUTTON",
+        label("恢复上次备份", "Restore backup"),
+        348,
+        388,
+        206,
+        28,
+        0,
+    );
     page(h, 40);
     preview(h);
     if cfg!(test) && owner.is_null() {
@@ -648,7 +811,7 @@ fn preferences_roundtrip() {
         let original = panel::config().0;
         assert_eq!(read(h).unwrap(), original);
         let summary = text(h, 60);
-        for i in [41, 43, 44, 40, 42] {
+        for i in [41, 43, 45, 44, 40, 42] {
             SendMessageW(h, WM_COMMAND, i, 0);
             for (j, ids) in PAGES.iter().enumerate() {
                 for id in *ids {
@@ -672,6 +835,16 @@ fn preferences_roundtrip() {
             (cfg.width, cfg.font, cfg.opacity, cfg.theme),
             (960, 19, 80, 2)
         );
+        let mut imported = original.clone();
+        imported.clips = true;
+        imported.startup = true;
+        imported.width = 860;
+        imported.aliases = "web https://example.org".into();
+        populate(h, &imported);
+        let staged = read(h).unwrap();
+        assert_eq!(staged.width, 860);
+        assert!(!staged.clips && !staged.startup);
+        populate(h, &original);
         // EM_REPLACESEL sends EN_CHANGE like user input in a multiline edit.
         SendDlgItemMessageW(h, 31, 0xc2, 1, w!("C:\\Tools\r\nD:\\软件") as _);
         assert_ne!(text(h, 60), summary);

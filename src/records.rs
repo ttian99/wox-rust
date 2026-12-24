@@ -8,12 +8,14 @@ use std::{
 pub struct Records {
     pub recent: Vec<String>,
     pub counts: HashMap<String, i32>,
+    pub favorites: std::collections::BTreeMap<String, String>,
     pub pins: HashMap<String, String>,
     pub disabled: bool,
     writer: Option<(Sender<Change>, thread::JoinHandle<()>)>,
 }
 enum Change {
     Use(String, String),
+    Favorite(String, Option<String>),
     Pin(String, Option<String>),
     Disable(bool),
     Clear,
@@ -23,6 +25,7 @@ fn migrate(db: &Connection) -> Result<()> {
         "PRAGMA busy_timeout=2000; BEGIN;
 CREATE TABLE IF NOT EXISTS history(n INTEGER PRIMARY KEY,q TEXT UNIQUE);
 CREATE TABLE IF NOT EXISTS counts(id TEXT PRIMARY KEY,n INTEGER);
+CREATE TABLE IF NOT EXISTS favorites(id TEXT PRIMARY KEY,name TEXT);
 CREATE TABLE IF NOT EXISTS pins(q TEXT PRIMARY KEY,id TEXT);
 CREATE TABLE IF NOT EXISTS preferences(k TEXT PRIMARY KEY,v INTEGER);
 PRAGMA user_version=1;COMMIT;",
@@ -38,6 +41,15 @@ fn apply(db: &mut Connection, c: Change) -> Result<()> {
                 "INSERT INTO counts VALUES(?,1) ON CONFLICT(id) DO UPDATE SET n=n+1",
                 [id],
             )?;
+        }
+        Change::Favorite(id, Some(name)) => {
+            t.execute(
+                "INSERT OR REPLACE INTO favorites VALUES(?,?)",
+                params![id, name],
+            )?;
+        }
+        Change::Favorite(id, None) => {
+            t.execute("DELETE FROM favorites WHERE id=?", [id])?;
         }
         Change::Pin(q, Some(id)) => {
             t.execute("INSERT OR REPLACE INTO pins VALUES(?,?)", params![q, id])?;
@@ -74,6 +86,10 @@ impl Records {
             .prepare("SELECT id,n FROM counts")?
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<Result<_>>()?;
+        let favorites = db
+            .prepare("SELECT id,name FROM favorites")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_>>()?;
         let pins = db
             .prepare("SELECT q,id FROM pins")?
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
@@ -95,6 +111,7 @@ impl Records {
         Ok(Self {
             recent,
             counts,
+            favorites,
             pins,
             disabled,
             writer: Some((tx, join)),
@@ -124,6 +141,15 @@ impl Records {
         self.recent.clear();
         self.counts.clear();
         self.send(Change::Clear)
+    }
+    pub fn favorite(&mut self, id: String, name: String) {
+        let next = if self.favorites.remove(&id).is_some() {
+            None
+        } else {
+            self.favorites.insert(id.clone(), name.clone());
+            Some(name)
+        };
+        self.send(Change::Favorite(id, next))
     }
     pub fn pin(&mut self, q: &str, id: &str) {
         let q = q.trim().to_lowercase();
@@ -155,11 +181,13 @@ fn restart() {
             r.record(q, "id")
         }
         r.pin("ok", "id");
+        r.favorite("id".into(), "测试".into());
         r.toggle();
         r.record("ignored", "id");
     }
     {
         let mut r = load();
+        assert_eq!(r.favorites["id"], "测试");
         assert!(r.disabled);
         assert_eq!(r.recent, ["ok"]);
         assert_eq!(r.counts["id"], 1);
@@ -169,6 +197,7 @@ fn restart() {
     }
     {
         let r = load();
+        assert_eq!(r.favorites["id"], "测试");
         assert!(r.recent.is_empty() && r.counts.is_empty() && r.pins.is_empty())
     }
     std::fs::remove_file(path).unwrap()

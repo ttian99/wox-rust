@@ -12,6 +12,7 @@ use windows_sys::{
 pub const READY: u32 = WM_APP + 2;
 #[derive(Default)]
 struct Panel {
+    clips: crate::clips::History,
     cfg: crate::config::Config,
     tools: Vec<Action>,
     overlay: Option<Overlay>,
@@ -33,6 +34,49 @@ struct Panel {
 }
 thread_local! {static PANEL:RefCell<Panel>=RefCell::default();}
 impl Panel {
+    fn saved(&self, term: &str) -> Vec<crate::tools::Row> {
+        let frequent = term.starts_with('*');
+        let filter = term.trim_start_matches('*').trim().to_lowercase();
+        let mut apps: Vec<_> = if frequent {
+            self.idx
+                .apps
+                .iter()
+                .filter(|a| self.records.counts.contains_key(&a.id))
+                .cloned()
+                .collect()
+        } else {
+            self.records
+                .favorites
+                .iter()
+                .map(|(id, name)| App {
+                    name: name.clone(),
+                    id: id.clone(),
+                    alias: String::new(),
+                    source: if id.starts_with("shell:AppsFolder\\") {
+                        Source::Packaged
+                    } else {
+                        Source::File
+                    },
+                })
+                .collect()
+        };
+        apps.retain(|a| {
+            a.name.to_lowercase().contains(&filter) || a.id.to_lowercase().contains(&filter)
+        });
+        apps.sort_by_key(|a| {
+            std::cmp::Reverse(self.records.counts.get(&a.id).copied().unwrap_or(0))
+        });
+        if apps.is_empty() {
+            return vec![(
+                "暂无匹配 · No matches".into(),
+                "b 收藏 / Favorites  ·  b * 常用 / Frequent".into(),
+                Action::Ignore,
+            )];
+        }
+        apps.into_iter()
+            .map(|a| (a.name.clone(), a.id.clone(), Action::Open(a)))
+            .collect()
+    }
     fn search(&mut self) {
         if let Some(o) = &self.overlay {
             self.rows_data = o.entries.clone();
@@ -42,7 +86,50 @@ impl Panel {
             return;
         }
         self.tools.clear();
-        let rows = crate::tools::route(&self.query.raw, &self.cfg);
+        let q = self.query.raw.trim();
+        let rows = if let Some(filter) = q.strip_prefix(":clip") {
+            self.clips.rows(filter, self.cfg.clips)
+        } else if q.eq_ignore_ascii_case("b") || q.starts_with("b ") || q.starts_with("B ") {
+            self.saved(q[1..].trim())
+        } else if crate::worker::navigation(&self.query.raw).is_some() {
+            let mut entries: Vec<_> = self
+                .files
+                .iter()
+                .map(|id| {
+                    let name = std::path::Path::new(id)
+                        .file_name()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| id.clone());
+                    (
+                        name.clone(),
+                        format!("{id}  ·  Ctrl+→ 浏览"),
+                        Action::Open(App {
+                            name,
+                            id: id.clone(),
+                            alias: String::new(),
+                            source: Source::File,
+                        }),
+                    )
+                })
+                .collect();
+            if entries.is_empty() {
+                entries.push((
+                    "目录导航 / Folders".into(),
+                    if self.offline {
+                        "目录不可访问"
+                    } else if self.pending {
+                        "正在读取…"
+                    } else {
+                        "cd C:\\  ·  Ctrl+↑ 上级  ·  无匹配目录"
+                    }
+                    .into(),
+                    Action::Ignore,
+                ))
+            }
+            entries
+        } else {
+            crate::tools::route(&self.query.raw, &self.cfg)
+        };
         if !rows.is_empty() {
             self.hits.clear();
             self.rows_data.clear();
@@ -156,6 +243,13 @@ impl Panel {
         self.hits.len().clamp(1, self.cfg.rows)
     }
 }
+pub fn clip_update(h: HWND) {
+    if PANEL.with_borrow(|p| p.cfg.clips) {
+        if let Some(text) = crate::clips::current(h) {
+            PANEL.with_borrow_mut(|p| p.clips.push(text));
+        }
+    }
+}
 pub unsafe fn init(h: HWND) {
     let addr = h as usize;
     PANEL.with_borrow_mut(|p| {
@@ -168,6 +262,10 @@ pub unsafe fn init(h: HWND) {
             Err(_) => p.records.disabled = true,
         };
         p.cfg = crate::config::Config::load(&dir);
+        if p.cfg.clips && !p.clips.listen(h, true) {
+            p.cfg.clips = false;
+            p.error = "无法监听剪贴板".into();
+        }
         p.pinyin = p.cfg.pinyin;
         p.busy = true;
         p.worker = Some(Worker::start(move || {
@@ -205,11 +303,14 @@ pub unsafe fn changed(h: HWND) {
         p.offline = false;
         p.query
             .update(&String::from_utf16_lossy(&s[..n as usize]), &[]);
+        let navigating = crate::worker::navigation(&p.query.raw).is_some() && p.overlay.is_none();
+        p.pending = navigating;
         p.search();
-        p.pending = p.cfg.files
-            && p.tools.is_empty()
-            && p.overlay.is_none()
-            && !p.query.raw.trim().is_empty();
+        p.pending = navigating
+            || p.cfg.files
+                && p.tools.is_empty()
+                && p.overlay.is_none()
+                && !p.query.raw.trim().is_empty();
         if p.pending {
             if let Some(w) = &p.worker {
                 let _ = w.files.send((p.query.seq, p.query.raw.clone()));
@@ -498,6 +599,7 @@ unsafe fn execute(h: HWND, a: Option<Action>) {
         Some(Action::Ignore) => (),
         Some(Action::Text(text)) => {
             if clipboard(h, &text) {
+                back(h);
                 ShowWindow(h, SW_HIDE);
             } else {
                 failure()
@@ -524,9 +626,13 @@ unsafe fn execute(h: HWND, a: Option<Action>) {
         Some(Action::Restore(q)) => {
             PANEL.with_borrow_mut(|p| p.overlay = None);
             input(h, &q);
-            if q.ends_with(" ") {
+            if q.ends_with(" ") || crate::worker::navigation(&q).is_some() {
                 SendMessageW(GetDlgItem(h, 100), 0xb1, q.encode_utf16().count(), -1);
             }
+        }
+        Some(Action::Favorite(app)) => {
+            PANEL.with_borrow_mut(|p| p.records.favorite(app.id, app.name));
+            back(h);
         }
         Some(Action::Pin(id)) => {
             PANEL.with_borrow_mut(|p| {
@@ -583,6 +689,46 @@ pub unsafe fn click(h: HWND, b: isize) {
     }
 }
 pub unsafe fn key(h: HWND, key: u16, alt: bool) -> bool {
+    if !alt && GetKeyState(VK_CONTROL as i32) < 0 && matches!(key, VK_RIGHT | VK_UP) {
+        let next = PANEL.with_borrow(|p| {
+            if p.overlay.is_some() {
+                return None;
+            }
+            let raw = crate::worker::navigation(&p.query.raw)?;
+            let selected = || match p.action(p.selected)? {
+                Action::Open(app) => Some(app.id),
+                _ => None,
+            };
+            let dest = if key == VK_UP {
+                let path = if raw.is_empty() || raw == "~" {
+                    selected()?
+                } else {
+                    raw.to_string()
+                };
+                std::path::Path::new(&path).parent()?.display().to_string()
+            } else {
+                selected()?
+            };
+            Some(format!("cd {}\\", dest.trim_end_matches(['\\', '/'])))
+        });
+        if let Some(q) = next {
+            input(h, &q);
+            SendMessageW(GetDlgItem(h, 100), 0xb1, q.encode_utf16().count(), -1);
+            return true;
+        }
+    }
+    if !alt
+        && key == VK_F8
+        && PANEL
+            .with_borrow(|p| p.query.raw.trim_start().starts_with(":clip") && p.overlay.is_none())
+    {
+        PANEL.with_borrow_mut(|p| {
+            p.clips = Default::default();
+            p.search()
+        });
+        refresh(h);
+        return true;
+    }
     if !alt && key == VK_F1 {
         PostMessageW(h, WM_APP + 3, 0, 0);
         return true;
@@ -661,6 +807,36 @@ pub unsafe fn key(h: HWND, key: u16, alt: bool) -> bool {
         _ => return false,
     }
     true
+}
+#[test]
+fn local_routes() {
+    let mut p = Panel::default();
+    p.cfg.clips = true;
+    p.clips.push("sample text".into());
+    p.query.update(":clip SAMPLE", &[]);
+    p.search();
+    assert!(matches!(p.action(0),Some(Action::Text(s)) if s=="sample text"));
+    p.query.update("cd C:\\", &[]);
+    p.search();
+    assert!(matches!(p.action(0), Some(Action::Ignore)));
+    p.accept(p.query.seq, Ok(vec!["C:\\Test".into()]));
+    assert!(matches!(p.action(0),Some(Action::Open(a)) if a.name=="Test"));
+    p.idx = Index::new(p.rows_data.clone(), false);
+    p.records.record("query", &p.idx.apps[0].id);
+    p.query.update("b *", &[]);
+    p.search();
+    assert!(matches!(p.action(0), Some(Action::Open(_))));
+}
+#[test]
+fn favorites_search() {
+    let mut p = Panel::default();
+    p.records.favorite("demo".into(), "我的工具".into());
+    p.query.update("b 工具", &[]);
+    p.search();
+    assert!(matches!(p.action(0), Some(Action::Open(_))));
+    p.records.favorite("demo".into(), "我的工具".into());
+    p.search();
+    assert!(matches!(p.action(0), Some(Action::Ignore)));
 }
 #[test]
 fn scroll() {
@@ -767,7 +943,7 @@ pub unsafe fn back(h: HWND) -> bool {
             if let Some(n) = p
                 .hits
                 .iter()
-                .position(|hit| p.rows_data[hit.index].id == o.selected)
+                .position(|hit| p.rows_data[hit.index].id == o.selected || matches!(p.tools.get(hit.index),Some(Action::Open(app)) if app.id==o.selected))
             {
                 p.selected = n;
                 p.top = n.saturating_sub(p.cfg.rows - 1);
@@ -831,18 +1007,62 @@ pub unsafe fn menu(h: HWND, mouse: Option<isize>) {
                 Action::Copy(app.clone()),
             ));
         }
-        let pinned = p.records.pins.get(&p.query.raw.trim().to_lowercase()) == Some(&app.id);
+        if p.tools.is_empty() {
+            let pinned = p.records.pins.get(&p.query.raw.trim().to_lowercase()) == Some(&app.id);
+            options.push((
+                if pinned && en {
+                    "Unpin"
+                } else if en {
+                    "Pin for this query"
+                } else if pinned {
+                    "取消置顶"
+                } else {
+                    "当前查询置顶"
+                },
+                Action::Pin(app.id.clone()),
+            ));
+        }
         options.push((
-            if pinned && en {
-                "Unpin"
-            } else if en {
-                "Pin for this query"
-            } else if pinned {
-                "取消置顶"
-            } else {
-                "当前查询置顶"
+            if en { "Copy name" } else { "复制名称" },
+            Action::Text(app.name.clone()),
+        ));
+        if app.source != Source::Packaged {
+            options.push((
+                if en {
+                    "Copy quoted path"
+                } else {
+                    "复制带引号路径"
+                },
+                Action::Text(format!("\"{}\"", app.id)),
+            ));
+            if let Some(parent) = std::path::Path::new(&app.id).parent() {
+                options.push((
+                    if en {
+                        "Copy folder path"
+                    } else {
+                        "复制所在目录路径"
+                    },
+                    Action::Text(parent.display().to_string()),
+                ));
+                options.push((
+                    if en {
+                        "Browse parent"
+                    } else {
+                        "浏览所在目录"
+                    },
+                    Action::Restore(format!("cd {parent}", parent = parent.display())),
+                ));
+            }
+        }
+        let saved = p.records.favorites.contains_key(&app.id);
+        options.push((
+            match (en, saved) {
+                (true, true) => "Remove favorite",
+                (true, false) => "Add favorite",
+                (false, true) => "取消收藏",
+                (false, false) => "添加收藏",
             },
-            Action::Pin(app.id.clone()),
+            Action::Favorite(app.clone()),
         ));
         let (entries, actions) = options
             .into_iter()
@@ -1082,6 +1302,7 @@ fn history_and_pin() {
             p.navigate(1);
         });
         menu(h, None);
+        assert!(PANEL.with_borrow(|p| matches!(p.action(4),Some(Action::Text(s)) if s=="file2")));
         let pin = PANEL.with_borrow(|p| p.action(3));
         assert!(matches!(&pin, Some(Action::Pin(_))));
         execute(h, pin);
@@ -1109,6 +1330,9 @@ pub unsafe fn apply(h: HWND, c: crate::config::Config, logging: bool) {
                 p.busy = true;
                 worker.rebuild()
             }
+        }
+        if p.cfg.clips && !c.clips {
+            p.clips.listen(h, false);
         }
         p.cfg = c;
         p.overlay = None;

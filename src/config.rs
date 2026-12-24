@@ -20,6 +20,8 @@ pub struct Config {
     pub calculator: bool,
     pub links: bool,
     pub index: crate::catalog::Rules,
+    pub clips: bool,
+    pub aliases: String,
     pub templates: BTreeMap<String, String>,
 }
 impl Default for Config {
@@ -43,6 +45,8 @@ impl Default for Config {
             calculator: true,
             links: true,
             index: Default::default(),
+            clips: false,
+            aliases: String::new(),
             templates: BTreeMap::from([
                 ("g".into(), "https://www.google.com/search?q={q}".into()),
                 (
@@ -118,6 +122,7 @@ impl Config {
         {
             return Err("请检查外观数值范围 / Check appearance limits".into());
         }
+        crate::tools::aliases(&self.aliases)?;
         if self.theme > 2 {
             return Err("无效主题 / Invalid theme".into());
         }
@@ -156,6 +161,30 @@ impl Config {
                 pinyin: dir.join("pinyin").exists(),
                 ..Self::default()
             })
+    }
+    pub fn transfer(file: &Path) -> Result<Self, String> {
+        let bytes = fs::read(file).map_err(|e| e.to_string())?;
+        let data: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+        if data["version"] != 1 || !data["hotkey"].is_string() || !data["templates"].is_object() {
+            return Err("无效的配置文件 / Invalid configuration".into());
+        }
+        let c: Self = serde_json::from_value(data).map_err(|e| e.to_string())?;
+        c.validate()?;
+        Ok(c)
+    }
+    pub fn export(&self, dir: &Path) -> Result<std::path::PathBuf, String> {
+        use std::io::Write;
+        self.validate()?;
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let path = dir.join(format!("WoxRust-{stamp}.json"));
+        let bytes = serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?;
+        fs::File::create_new(&path)
+            .and_then(|mut f| f.write_all(&bytes))
+            .map_err(|e| e.to_string())?;
+        Ok(path)
     }
     pub fn save(&self, dir: &Path) -> Result<(), String> {
         self.validate()?;
@@ -205,6 +234,11 @@ fn settings() {
     a.rows = 8;
     a.save(&dir).unwrap();
     assert_eq!(Config::load(&dir), a);
+    let copy = a.export(&dir).unwrap();
+    assert_eq!(Config::transfer(&copy).unwrap(), a);
+    fs::write(&copy, "{}").unwrap();
+    assert!(Config::transfer(&copy).is_err());
+    fs::remove_file(copy).unwrap();
     fs::write(dir.join("settings.json"), "broken").unwrap();
     assert_eq!(Config::load(&dir), Config::default());
     for f in ["settings.json", "settings.bak"] {

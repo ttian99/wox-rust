@@ -82,8 +82,149 @@ pub fn valid(q: &str) -> bool {
                 && u.password().is_none()
         })
 }
+pub fn aliases(text: &str) -> Result<std::collections::BTreeMap<String, &str>, String> {
+    let mut out = std::collections::BTreeMap::new();
+    for (i, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let (key, value) = line.split_once(char::is_whitespace).unwrap_or(("", ""));
+        let value = value.trim();
+        if key.is_empty()
+            || !key.chars().all(|c| c.is_alphanumeric() || "-_".contains(c))
+            || value.chars().any(char::is_control)
+            || !(valid(value)
+                || std::path::Path::new(value).is_absolute()
+                || value.starts_with("> "))
+            || out.insert(key.to_lowercase(), value).is_some()
+        {
+            return Err(format!("无效或重复的快捷命令 / Invalid alias #{}", i + 1));
+        }
+    }
+    Ok(out)
+}
+#[test]
+fn alias_validation() {
+    let c = crate::config::Config {
+        aliases: "docs C:\\My Docs\r\nhi > echo hello".into(),
+        ..Default::default()
+    };
+    assert!(matches!(route("@DOCS", &c)[0].2, Action::Open(_)));
+    assert!(matches!(route("@hi", &c)[0].2, Action::Restore(_)));
+    assert!(aliases("a > echo hi\nA > echo bye").is_err());
+}
+fn system(term: &str) -> Vec<Row> {
+    use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
+    let mut path = [0; 512];
+    let n = unsafe { GetSystemDirectoryW(path.as_mut_ptr(), path.len() as _) as usize };
+    if n == 0 || n >= path.len() {
+        return vec![("系统目录不可用".into(), String::new(), Action::Ignore)];
+    }
+    let dir = String::from_utf16_lossy(&path[..n]);
+    let term = term.trim().to_lowercase();
+    let mut rows = vec![];
+    for (name, exe) in [
+        ("任务管理器 / Task Manager", "Taskmgr.exe"),
+        ("控制面板 / Control Panel", "control.exe"),
+        ("记事本 / Notepad", "notepad.exe"),
+        ("计算器 / Calculator", "calc.exe"),
+        ("系统信息 / System Information", "msinfo32.exe"),
+        ("资源监视器 / Resource Monitor", "resmon.exe"),
+        ("屏幕键盘 / On-Screen Keyboard", "osk.exe"),
+        ("字符映射表 / Character Map", "charmap.exe"),
+    ] {
+        if !name.to_lowercase().contains(&term) && !exe.to_lowercase().contains(&term) {
+            continue;
+        }
+        let id = format!("{dir}\\{exe}");
+        let app = crate::core::App {
+            name: name.into(),
+            id: id.clone(),
+            alias: String::new(),
+            source: crate::core::Source::File,
+        };
+        rows.push((name.into(), id, Action::Open(app)));
+    }
+    if rows.is_empty() {
+        rows.push((
+            "无匹配系统工具 / No matches".into(),
+            ":sys".into(),
+            Action::Ignore,
+        ))
+    }
+    rows
+}
+#[test]
+fn system_tools() {
+    let c = crate::config::Config::default();
+    assert_eq!(route(":sys", &c).len(), 8);
+    assert!(
+        matches!(&route(":sys task",&c)[0].2,Action::Open(app) if app.id.ends_with("Taskmgr.exe"))
+    );
+    assert!(matches!(route(":sys unknown", &c)[0].2, Action::Ignore));
+}
 pub fn route(raw: &str, cfg: &crate::config::Config) -> Vec<Row> {
     let q = raw.trim();
+    if q == ":" {
+        return [
+            ("@", "快捷命令 / Aliases"),
+            ("cd ", "目录导航 / Folders"),
+            ("b ", "收藏 / Favorites"),
+            ("b * ", "常用程序 / Frequent"),
+            (":clip ", "剪贴板 / Clipboard"),
+            (":sys ", "系统工具 / System"),
+        ]
+        .into_iter()
+        .map(|(prefix, name)| (name.into(), prefix.into(), Action::Restore(prefix.into())))
+        .collect();
+    }
+    if let Some(filter) = q.strip_prefix(":sys") {
+        return system(filter);
+    }
+    if let Some(filter) = q.strip_prefix('@') {
+        let filter = filter.to_lowercase();
+        let mut rows = vec![];
+        for (key, target) in aliases(&cfg.aliases).unwrap_or_default() {
+            if !key.starts_with(&filter) {
+                continue;
+            }
+            let action = if target.starts_with("> ") {
+                if cfg.shell {
+                    Action::Restore(target.into())
+                } else {
+                    Action::Ignore
+                }
+            } else if valid(target) {
+                if cfg.links {
+                    Action::Browse(target.into())
+                } else {
+                    Action::Ignore
+                }
+            } else {
+                Action::Open(crate::core::App {
+                    name: key.clone(),
+                    id: target.into(),
+                    alias: String::new(),
+                    source: crate::core::Source::File,
+                })
+            };
+            let note = match action {
+                Action::Ignore => format!("已禁用 / Disabled · {target}"),
+                Action::Restore(_) => format!("预览 / Preview · {target}"),
+                _ => target.into(),
+            };
+            rows.push((format!("@{key}"), note, action));
+        }
+        if rows.is_empty() {
+            rows.push((
+                "F1 · 快捷命令 / Aliases".into(),
+                "@alias".into(),
+                Action::Ignore,
+            ))
+        }
+        return rows;
+    }
     if raw.trim_start().starts_with(">") {
         if !cfg.shell || !raw.trim_start().starts_with("> ") {
             return vec![(
@@ -119,13 +260,6 @@ pub fn route(raw: &str, cfg: &crate::config::Config) -> Vec<Row> {
     let (first, term) = q.split_once(char::is_whitespace).unwrap_or((q, ""));
     let key = first.to_lowercase();
     let term = term.trim();
-    if key == "b" {
-        return vec![(
-            "书签尚未启用 / Bookmarks unavailable".into(),
-            "P1".into(),
-            Action::Ignore,
-        )];
-    }
     if !cfg.web && cfg.templates.contains_key(&key) {
         return vec![(
             "网页搜索已关闭 / Web search disabled".into(),

@@ -29,6 +29,7 @@ pub enum Action {
     Browse(String),
     Ignore,
     Restore(String),
+    Favorite(App),
     Pin(String),
     Copy(App),
     Locate(App),

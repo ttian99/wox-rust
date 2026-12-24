@@ -132,6 +132,7 @@ unsafe fn tray(h: HWND, action: u32) -> bool {
 unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
     match m {
         WM_SHOWWINDOW if a == 0 => crate::panel::cancel(),
+        WM_CLIPBOARDUPDATE => crate::panel::clip_update(h),
         WM_RBUTTONUP => crate::panel::menu(h, Some(b)),
         WM_LBUTTONUP => crate::panel::click(h, b),
         crate::panel::READY => crate::panel::ready(h),
