@@ -43,6 +43,7 @@ unsafe fn show(h: HWND) {
     let edit = GetDlgItem(h, EDIT);
     SetForegroundWindow(h);
     SetFocus(edit);
+    crate::panel::changed(h);
     SendMessageW(edit, 0x00b1, 0, -1);
 }
 unsafe fn tray(h: HWND, action: u32) -> bool {
@@ -64,6 +65,8 @@ unsafe fn tray(h: HWND, action: u32) -> bool {
 }
 unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
     match m {
+        WM_SHOWWINDOW if a == 0 => crate::panel::cancel(),
+        WM_RBUTTONUP => crate::panel::menu(h, Some(b)),
         WM_LBUTTONUP => crate::panel::click(h, b),
         crate::panel::READY => crate::panel::ready(h),
         WM_COMMAND if a >> 16 == 0x300 => crate::panel::changed(h),
@@ -223,6 +226,7 @@ pub fn run() {
         crate::panel::init(h);
         if !tray(h, NIM_ADD) {
             DestroyWindow(h);
+            crate::panel::shutdown();
             std::process::exit(4)
         }
         let ok = RegisterHotKey(h, 1, MOD_ALT | MOD_CONTROL | MOD_NOREPEAT, VK_SPACE as u32) != 0;
@@ -233,6 +237,7 @@ pub fn run() {
             SendMessageW(h, WM_ACTIVATE, 0, 0);
             assert_eq!(IsWindowVisible(h), 0);
             DestroyWindow(h);
+            crate::panel::shutdown();
             std::process::exit(if ok { 0 } else { 2 })
         }
         if !ok {
@@ -246,7 +251,9 @@ pub fn run() {
         let mut msg: MSG = zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
             if msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE as usize && !composing(edit) {
-                ShowWindow(h, SW_HIDE);
+                if !crate::panel::back(h) {
+                    ShowWindow(h, SW_HIDE);
+                }
                 continue;
             }
             if msg.hwnd == edit
@@ -259,6 +266,7 @@ pub fn run() {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+        crate::panel::shutdown();
         CloseHandle(mutex);
     }
 }

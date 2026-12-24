@@ -1,4 +1,4 @@
-param([string]$Label='M1',[string]$Features='standard')
+param([string]$Label='M2',[string]$Features='standard')
 $ErrorActionPreference='Stop'
 Set-Location "$PSScriptRoot/.."
 if ($Label -notmatch '^[a-zA-Z0-9-]+$'){throw 'Invalid label'}

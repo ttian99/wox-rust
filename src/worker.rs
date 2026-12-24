@@ -50,6 +50,7 @@ fn decode(raw: &str) -> Option<Vec<App>> {
     (count > 0 && items.len() == count).then_some(items)
 }
 pub enum Event {
+    Files(u64, Result<Vec<String>, i32>),
     Snapshot(Vec<App>),
     Done(bool),
     Icon(String, Icon),
@@ -83,6 +84,7 @@ fn load_icon(id: &str) -> Icon {
     }
 }
 pub struct Worker {
+    pub files: mpsc::Sender<(u64, String)>,
     pub rx: Receiver<Event>,
     refresh: SyncSender<()>,
     icons: SyncSender<String>,
@@ -93,6 +95,34 @@ impl Worker {
         let (tx, rx) = mpsc::channel();
         let (refresh, requests) = mpsc::sync_channel(1);
         let (icons, jobs) = mpsc::sync_channel::<String>(12);
+        let (files, queries) = mpsc::channel::<(u64, String)>();
+        let reply = tx.clone();
+        let signal = wake.clone();
+        std::thread::spawn(move || {
+            while let Ok(first) = queries.recv() {
+                let (seq, q) = queries.try_iter().last().unwrap_or(first);
+                if q.trim().is_empty() {
+                    continue;
+                }
+                #[cfg(feature = "everything")]
+                let result = crate::platform::windows::lookup(&q, seq as u32);
+                #[cfg(not(feature = "everything"))]
+                let result = Err(20);
+                let path = std::path::Path::new(q.trim());
+                let result = if path.is_absolute() && path.is_dir() {
+                    let mut rows: Vec<String> = result.unwrap_or_default();
+                    rows.insert(0, q.trim().to_owned());
+                    rows.truncate(30);
+                    Ok(rows)
+                } else {
+                    result
+                };
+                if reply.send(Event::Files(seq, result)).is_err() {
+                    break;
+                }
+                signal();
+            }
+        });
         let send = tx.clone();
         let notify = wake.clone();
         std::thread::spawn(move || {
@@ -134,6 +164,7 @@ impl Worker {
             }
         });
         Self {
+            files,
             rx,
             refresh,
             icons,

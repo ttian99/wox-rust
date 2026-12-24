@@ -4,6 +4,7 @@ pub enum Source {
     Menu,
     Registry,
     Packaged,
+    File,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct App {
@@ -18,7 +19,12 @@ pub struct Hit {
     pub score: i32,
     pub marks: Vec<usize>,
 }
+#[derive(Clone)]
 pub enum Action {
+    Restore(String),
+    Pin(String),
+    Copy(App),
+    Locate(App),
     Open(App),
     Rebuild,
 }

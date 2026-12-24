@@ -1,11 +1,31 @@
 #![cfg(feature = "everything")]
 use std::os::windows::ffi::OsStrExt;
+use std::{
+    cell::Cell,
+    time::{Duration, Instant},
+};
+use windows_sys::Win32::{Foundation::*, UI::WindowsAndMessaging::*};
 use windows_sys::{
     Win32::{Foundation::FreeLibrary, System::LibraryLoader::*},
     core::w,
 };
-// Executed in a short-lived probe process. The parent enforces a timeout.
+type Reply = unsafe extern "system" fn(u32, usize, isize, u32) -> i32;
+thread_local! {static CALLBACK:Cell<Option<(Reply,u32)>>=const{Cell::new(None)};}
+unsafe extern "system" fn receive(h: HWND, m: u32, a: usize, b: isize) -> isize {
+    unsafe {
+        if m == WM_COPYDATA && CALLBACK.get().is_some_and(|(cb, id)| cb(m, a, b, id) != 0) {
+            CALLBACK.set(None);
+            return 1;
+        }
+        DefWindowProcW(h, m, a, b)
+    }
+}
+
 pub fn probe() -> Result<(), i32> {
+    let rows = lookup("notepad.exe", 1)?;
+    if rows.is_empty() { Err(23) } else { Ok(()) }
+}
+pub fn lookup(text: &str, id: u32) -> Result<Vec<String>, i32> {
     let dll = std::env::current_exe()
         .map_err(|_| 20)?
         .with_file_name("Everything64.dll");
@@ -28,6 +48,33 @@ pub fn probe() -> Result<(), i32> {
                 )
             };
         }
+        let instance = GetModuleHandleW(std::ptr::null());
+        let name = w!("WoxRustEverythingReply");
+        let class = WNDCLASSW {
+            lpfnWndProc: Some(receive),
+            hInstance: instance,
+            lpszClassName: name,
+            ..std::mem::zeroed()
+        };
+        RegisterClassW(&class);
+        let window = CreateWindowExW(
+            0,
+            name,
+            name,
+            0,
+            0,
+            0,
+            0,
+            0,
+            HWND_MESSAGE,
+            std::ptr::null_mut(),
+            instance,
+            std::ptr::null(),
+        );
+        if window.is_null() {
+            FreeLibrary(module);
+            return Err(24);
+        }
         let result = (|| {
             let search = api!(
                 "Everything_SetSearchW",
@@ -43,17 +90,41 @@ pub fn probe() -> Result<(), i32> {
                 "Everything_GetResultFullPathNameW",
                 unsafe extern "system" fn(u32, *mut u16, u32) -> u32
             );
-            search(w!("notepad.exe"));
-            limit(1);
-            if query(1) == 0 {
+            let reply = api!("Everything_IsQueryReply", Reply);
+            api!("Everything_SetReplyWindow", unsafe extern "system" fn(HWND))(window);
+            api!("Everything_SetReplyID", unsafe extern "system" fn(u32))(id);
+            let wide: Vec<u16> = text.encode_utf16().chain([0]).collect();
+            search(wide.as_ptr());
+            limit(30);
+            CALLBACK.set(Some((reply, id)));
+            if query(0) == 0 {
                 return Err(22);
             }
-            let mut buffer = [0u16; 32768];
-            if count() == 0 || get(0, buffer.as_mut_ptr(), buffer.len() as u32) == 0 {
-                return Err(23);
+            let start = Instant::now();
+            while CALLBACK.get().is_some() {
+                if start.elapsed() > Duration::from_millis(900) {
+                    return Err(25);
+                }
+                let mut msg = std::mem::zeroed();
+                if PeekMessageW(&mut msg, window, 0, 0, PM_REMOVE) != 0 {
+                    DispatchMessageW(&msg);
+                } else if CALLBACK.get().is_some() {
+                    std::thread::sleep(Duration::from_millis(2))
+                }
             }
-            Ok(())
+            let mut rows = vec![];
+            let mut buffer = [0u16; 32768];
+            for i in 0..count().min(30) {
+                let n = get(i, buffer.as_mut_ptr(), buffer.len() as _) as usize;
+                if n > 0 && n < buffer.len() {
+                    rows.push(String::from_utf16_lossy(&buffer[..n]))
+                }
+            }
+            api!("Everything_Reset", unsafe extern "system" fn())();
+            Ok(rows)
         })();
+        CALLBACK.set(None);
+        DestroyWindow(window);
         FreeLibrary(module);
         result
     }

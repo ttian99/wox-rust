@@ -108,7 +108,7 @@ impl Index {
             }
         }
         hits.sort_by_key(|h| (-h.score, h.index));
-        hits.truncate(24);
+
         hits
     }
 }

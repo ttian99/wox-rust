@@ -1,0 +1,175 @@
+use rusqlite::{Connection, Result, params};
+use std::{
+    collections::HashMap,
+    sync::mpsc::{self, Sender},
+    thread,
+};
+#[derive(Default)]
+pub struct Records {
+    pub recent: Vec<String>,
+    pub counts: HashMap<String, i32>,
+    pub pins: HashMap<String, String>,
+    pub disabled: bool,
+    writer: Option<(Sender<Change>, thread::JoinHandle<()>)>,
+}
+enum Change {
+    Use(String, String),
+    Pin(String, Option<String>),
+    Disable(bool),
+    Clear,
+}
+fn migrate(db: &Connection) -> Result<()> {
+    db.execute_batch(
+        "PRAGMA busy_timeout=2000; BEGIN;
+CREATE TABLE IF NOT EXISTS history(n INTEGER PRIMARY KEY,q TEXT UNIQUE);
+CREATE TABLE IF NOT EXISTS counts(id TEXT PRIMARY KEY,n INTEGER);
+CREATE TABLE IF NOT EXISTS pins(q TEXT PRIMARY KEY,id TEXT);
+CREATE TABLE IF NOT EXISTS preferences(k TEXT PRIMARY KEY,v INTEGER);
+PRAGMA user_version=1;COMMIT;",
+    )
+}
+fn apply(db: &mut Connection, c: Change) -> Result<()> {
+    let t = db.transaction()?;
+    match c {
+        Change::Use(q, id) => {
+            t.execute("INSERT OR REPLACE INTO history(q) VALUES(?)", [q])?;
+            t.execute("DELETE FROM history WHERE n NOT IN (SELECT n FROM history ORDER BY n DESC LIMIT 200)",[])?;
+            t.execute(
+                "INSERT INTO counts VALUES(?,1) ON CONFLICT(id) DO UPDATE SET n=n+1",
+                [id],
+            )?;
+        }
+        Change::Pin(q, Some(id)) => {
+            t.execute("INSERT OR REPLACE INTO pins VALUES(?,?)", params![q, id])?;
+        }
+        Change::Pin(q, None) => {
+            t.execute("DELETE FROM pins WHERE q=?", [q])?;
+        }
+        Change::Disable(v) => {
+            t.execute(
+                "INSERT OR REPLACE INTO preferences VALUES('disabled',?)",
+                [v],
+            )?;
+        }
+        Change::Clear => t.execute_batch("DELETE FROM history;DELETE FROM counts;")?,
+    }
+    t.commit()
+}
+fn private(q: &str) -> bool {
+    let lower = q.trim().to_lowercase();
+    lower.is_empty()
+        || lower.starts_with('>')
+        || lower.contains("://")
+        || lower.contains('?')
+        || matches!(lower.split_whitespace().next(), Some("g" | "wiki"))
+}
+impl Records {
+    pub fn load(db: Connection) -> Result<Self> {
+        migrate(&db)?;
+        let recent = db
+            .prepare("SELECT q FROM history ORDER BY n DESC LIMIT 200")?
+            .query_map([], |r| r.get(0))?
+            .collect::<Result<_>>()?;
+        let counts = db
+            .prepare("SELECT id,n FROM counts")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_>>()?;
+        let pins = db
+            .prepare("SELECT q,id FROM pins")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_>>()?;
+        let disabled = db.query_row(
+            "SELECT coalesce((SELECT v FROM preferences WHERE k='disabled'),0)",
+            [],
+            |r| r.get(0),
+        )?;
+        let (tx, rx) = mpsc::channel();
+        let join = thread::spawn(move || {
+            let mut db = db;
+            for c in rx {
+                if apply(&mut db, c).is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(Self {
+            recent,
+            counts,
+            pins,
+            disabled,
+            writer: Some((tx, join)),
+        })
+    }
+    fn send(&self, c: Change) {
+        if let Some((tx, _)) = &self.writer {
+            let _ = tx.send(c);
+        }
+    }
+    pub fn record(&mut self, q: &str, id: &str) {
+        if self.disabled || private(q) {
+            return;
+        }
+        let q = q.trim().to_owned();
+        self.recent.retain(|x| *x != q);
+        self.recent.insert(0, q.clone());
+        self.recent.truncate(200);
+        *self.counts.entry(id.into()).or_default() += 1;
+        self.send(Change::Use(q, id.into()))
+    }
+    pub fn toggle(&mut self) {
+        self.disabled = !self.disabled;
+        self.send(Change::Disable(self.disabled))
+    }
+    pub fn clear(&mut self) {
+        self.recent.clear();
+        self.counts.clear();
+        self.send(Change::Clear)
+    }
+    pub fn pin(&mut self, q: &str, id: &str) {
+        let q = q.trim().to_lowercase();
+        let next = if self.pins.get(&q).is_some_and(|x| x == id) {
+            self.pins.remove(&q);
+            None
+        } else {
+            self.pins.insert(q.clone(), id.into());
+            Some(id.into())
+        };
+        self.send(Change::Pin(q, next))
+    }
+}
+impl Drop for Records {
+    fn drop(&mut self) {
+        if let Some((tx, j)) = self.writer.take() {
+            drop(tx);
+            let _ = j.join();
+        }
+    }
+}
+#[test]
+fn restart() {
+    let path = std::env::temp_dir().join(format!("wox-test-{}.sqlite", std::process::id()));
+    let load = || Records::load(Connection::open(&path).unwrap()).unwrap();
+    {
+        let mut r = load();
+        for q in ["g hello", "wiki word", "> cmd", "https://a?a", "ok"] {
+            r.record(q, "id")
+        }
+        r.pin("ok", "id");
+        r.toggle();
+        r.record("ignored", "id");
+    }
+    {
+        let mut r = load();
+        assert!(r.disabled);
+        assert_eq!(r.recent, ["ok"]);
+        assert_eq!(r.counts["id"], 1);
+        assert_eq!(r.pins["ok"], "id");
+        r.clear();
+        r.pin("ok", "id");
+    }
+    {
+        let r = load();
+        assert!(r.recent.is_empty() && r.counts.is_empty() && r.pins.is_empty())
+    }
+    std::fs::remove_file(path).unwrap()
+}

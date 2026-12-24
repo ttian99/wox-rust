@@ -32,5 +32,6 @@ fn main() {
 }
 mod catalog;
 mod panel;
+mod records;
 mod search;
 mod worker;

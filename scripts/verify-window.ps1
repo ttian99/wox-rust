@@ -15,7 +15,7 @@ public static class M0Window {
  [DllImport("user32")] public static extern bool IsWindowVisible(IntPtr h);
 }
 "@
-$exe=(Resolve-Path target/package/M1/wox-rust.exe).Path
+$exe=(Resolve-Path target/package/M2/wox-rust.exe).Path
 if(![M0Window]::RegisterHotKey(0,42,3,32)){throw 'Shortcut unavailable'}
 try{
  $p=Start-Process $exe -WindowStyle Hidden -ArgumentList '--smoke' -PassThru -Wait
@@ -51,6 +51,17 @@ try{
     foreach($key in 40,34,33,38,116){[void][M0Window]::PostMessageW($edit,256,$key,0)}
     foreach($q in "co","code","中文","a"){[void][M0Window]::SendMessage($edit,12,0,$q)}
     Start-Sleep -Milliseconds 1400
+    [void][M0Window]::SendMessage($edit,12,0,"ext:pdf")
+    Start-Sleep -Milliseconds 800
+    [void][M0Window]::GetWindowRect($h,$rc)
+    if($rc[3]-$rc[1] -le $before){throw "Missing Everything rows"}
+    [void][M0Window]::PostMessageW($h,517,0,(($before*2/3 -as [int]) * 65536 + 30))
+    Start-Sleep -Milliseconds 250
+    if([M0Window]::SendMessage($edit,14,0,$null).ToInt32() -ne 0){throw "Menu failed"}
+    [void][M0Window]::PostMessageW($edit,256,27,0)
+    Start-Sleep -Milliseconds 250
+    if([M0Window]::SendMessage($edit,14,0,$null).ToInt32() -ne 7){throw "Restore failed"}
+    "Everything + menu + Esc OK"
    }
    if([M0Window]::IsWindowVisible($h) -ne $expected){throw 'Toggle failed'}
  }
