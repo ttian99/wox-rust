@@ -22,22 +22,9 @@ const EDIT: i32 = 100;
 unsafe fn show(h: HWND) {
     let mut p = zeroed();
     GetCursorPos(&mut p);
-    let monitor = MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST);
-    let mut info: MONITORINFO = zeroed();
-    info.cbSize = size_of::<MONITORINFO>() as _;
-    GetMonitorInfoW(monitor, &mut info);
-    let r = info.rcWork;
-    let (mut x, mut y) = (96, 96);
-    GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y);
-    let width = (crate::core::WIDTH * x as i32 / 96).min(r.right - r.left);
-    let height = crate::panel::height(y as i32);
-    SetWindowPos(
+    position(
         h,
-        HWND_TOPMOST,
-        (r.left + r.right - width) / 2,
-        r.top + (r.bottom - r.top - height) / 4,
-        width,
-        height,
+        MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST),
         SWP_SHOWWINDOW,
     );
     let edit = GetDlgItem(h, EDIT);
@@ -55,6 +42,25 @@ unsafe fn show(h: HWND) {
             SendMessageW(edit, 0xb1, 0, -1);
         }
     }
+}
+fn layout(r: RECT, dpi: i32, height: i32) -> (i32, i32, i32) {
+    let width = (crate::core::WIDTH * dpi / 96).min(r.right - r.left);
+    (
+        (r.left + r.right - width) / 2,
+        r.top + ((r.bottom - r.top - height) / 4).max(0),
+        width,
+    )
+}
+unsafe fn position(h: HWND, monitor: HMONITOR, flags: u32) {
+    let mut info: MONITORINFO = zeroed();
+    info.cbSize = size_of::<MONITORINFO>() as _;
+    GetMonitorInfoW(monitor, &mut info);
+    let r = info.rcWork;
+    let (mut x, mut y) = (96, 96);
+    GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y);
+    let height = crate::panel::height(y as i32);
+    let (left, top, width) = layout(r, x as i32, height);
+    SetWindowPos(h, HWND_TOPMOST, left, top, width, height, flags);
 }
 unsafe fn tray(h: HWND, action: u32) -> bool {
     let mut data: NOTIFYICONDATAW = zeroed();
@@ -90,6 +96,18 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
         }
         WM_ACTIVATE if a & 0xffff == 0 => {
             ShowWindow(h, SW_HIDE);
+        }
+        WM_DPICHANGED => {
+            let r = &*(b as *const RECT);
+            SetWindowPos(
+                h,
+                null_mut(),
+                r.left,
+                r.top,
+                r.right - r.left,
+                r.bottom - r.top,
+                SWP_NOACTIVATE | SWP_NOZORDER,
+            );
         }
         WM_SIZE => {
             let d = GetDpiForWindow(h) as i32;
@@ -193,49 +211,7 @@ pub fn run() {
         if mutex.is_null() || GetLastError() == ERROR_ALREADY_EXISTS {
             std::process::exit(3)
         }
-        let class = w!("WoxRustM0");
-        let instance = GetModuleHandleW(null());
-        let brush = CreateSolidBrush(0x424242);
-        let wc = WNDCLASSW {
-            lpfnWndProc: Some(proc),
-            hInstance: instance,
-            lpszClassName: class,
-            hCursor: LoadCursorW(null_mut(), IDC_ARROW),
-            hbrBackground: brush,
-            ..zeroed()
-        };
-        assert_ne!(RegisterClassW(&wc), 0);
-        let h = CreateWindowExW(
-            WS_EX_TOOLWINDOW,
-            class,
-            w!("Wox Rust"),
-            WS_POPUP | WS_CLIPCHILDREN,
-            0,
-            0,
-            0,
-            0,
-            null_mut(),
-            null_mut(),
-            instance,
-            null(),
-        );
-        assert!(!h.is_null());
-        let edit = CreateWindowExW(
-            0,
-            w!("EDIT"),
-            null(),
-            WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL as u32,
-            0,
-            0,
-            0,
-            0,
-            h,
-            EDIT as _,
-            instance,
-            null(),
-        );
-        assert!(!edit.is_null());
-        SendMessageW(edit, 0xc5, 1024, 0);
+        let (h, edit) = create_window();
         crate::panel::init(h);
         if !tray(h, NIM_ADD) {
             DestroyWindow(h);
@@ -286,3 +262,105 @@ pub fn run() {
         CloseHandle(mutex);
     }
 }
+
+unsafe fn create_window() -> (HWND, HWND) {
+    let class = w!("WoxRustM0");
+    let instance = GetModuleHandleW(null());
+    let brush = CreateSolidBrush(0x424242);
+    let wc = WNDCLASSW {
+        lpfnWndProc: Some(proc),
+        hInstance: instance,
+        lpszClassName: class,
+        hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+        hbrBackground: brush,
+        ..zeroed()
+    };
+    assert_ne!(RegisterClassW(&wc), 0);
+    let h = CreateWindowExW(
+        WS_EX_TOOLWINDOW,
+        class,
+        w!("Wox Rust"),
+        WS_POPUP | WS_CLIPCHILDREN,
+        0,
+        0,
+        0,
+        0,
+        null_mut(),
+        null_mut(),
+        instance,
+        null(),
+    );
+    assert!(!h.is_null());
+    let edit = CreateWindowExW(
+        0,
+        w!("EDIT"),
+        null(),
+        WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL as u32,
+        0,
+        0,
+        0,
+        0,
+        h,
+        EDIT as _,
+        instance,
+        null(),
+    );
+    assert!(!edit.is_null());
+    SendMessageW(edit, 0xc5, 1024, 0);
+    (h, edit)
+}
+
+#[test]
+fn scaled_layout() {
+    for dpi in [96, 120, 144] {
+        for left in [-1920, 0, 1920] {
+            let r = RECT {
+                left,
+                top: 0,
+                right: left + 1920,
+                bottom: 1040,
+            };
+            let (x, y, w) = layout(r, dpi, 368 * dpi / 96);
+            assert_eq!(w, 800 * dpi / 96);
+            assert!(x >= left && x + w <= r.right && y >= 0 && y + 368 * dpi / 96 <= 1040);
+        }
+    }
+}
+#[test]
+#[ignore = "interactive desktop"]
+fn monitors() {
+    unsafe {
+        SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let (h, edit) = create_window();
+        unsafe extern "system" fn collect(m: HMONITOR, _: HDC, _: *mut RECT, l: isize) -> i32 {
+            (*(l as *mut Vec<HMONITOR>)).push(m);
+            1
+        }
+        let mut screens: Vec<HMONITOR> = vec![];
+        EnumDisplayMonitors(
+            null_mut(),
+            null(),
+            Some(collect),
+            &mut screens as *mut _ as isize,
+        );
+        assert!(!screens.is_empty());
+        for m in screens {
+            position(h, m, SWP_NOACTIVATE);
+            assert_eq!(MonitorFromWindow(h, MONITOR_DEFAULTTONULL), m);
+            let mut rect = zeroed();
+            GetWindowRect(h, &mut rect);
+            println!(
+                "monitor x={} dpi={} width={}",
+                rect.left,
+                GetDpiForWindow(h),
+                rect.right - rect.left
+            );
+            SetWindowTextW(edit, w!("中文输入"));
+            assert_eq!(GetWindowTextLengthW(edit), 4);
+        }
+        DestroyWindow(h);
+    }
+}
+#[cfg(test)]
+#[path = "desktop_test.rs"]
+mod desktop_test;

@@ -12,7 +12,7 @@ foreach($i in 1,2){
  $link.WindowStyle=7
  $link.Save()
 }
-cargo test --offline --release -- --ignored --nocapture
+cargo test --offline --release -- --ignored --skip desktop_test --nocapture
 if($LASTEXITCODE){throw 'Launch test failed'}
 Start-Sleep -Seconds 1
 foreach($i in 1,2){

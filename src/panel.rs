@@ -1050,3 +1050,38 @@ pub unsafe fn apply(h: HWND, c: crate::config::Config, logging: bool) {
     });
     input(h, "")
 }
+#[cfg(test)]
+pub mod bench {
+    use super::*;
+    pub fn fixture() {
+        PANEL.with_borrow_mut(|p| {
+            p.idx = Index::new(
+                (0..5000)
+                    .map(|n| App {
+                        name: format!("Sample App {n}"),
+                        id: format!("C:\\sample-app-{n}.exe"),
+                        source: Source::Menu,
+                        alias: String::new(),
+                    })
+                    .collect(),
+                false,
+            );
+            p.cfg.files = false;
+        });
+    }
+    pub fn status() -> (bool, bool, usize) {
+        PANEL.with_borrow(|p| (p.busy, p.pending, p.hits.len()))
+    }
+    pub fn enable(on: bool) {
+        PANEL.with_borrow_mut(|p| p.cfg.files = on)
+    }
+    pub fn stale() {
+        PANEL.with_borrow_mut(|p| {
+            let before = p.hits.len();
+            p.accept(p.query.seq - 1, Ok(vec!["C:\\STALE".into()]));
+            assert_eq!(before, p.hits.len());
+            assert!(p.files.is_empty());
+            assert!(matches!(p.action(0),Some(Action::Open(a)) if a.name==p.query.raw));
+        })
+    }
+}

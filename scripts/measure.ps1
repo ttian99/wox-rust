@@ -1,0 +1,18 @@
+param([string]$Label="baseline")
+$ErrorActionPreference="Stop"
+Set-Location "$PSScriptRoot/.."
+$prev=$env:LOCALAPPDATA
+try{
+$env:LOCALAPPDATA=(New-Item -ItemType Directory -Path "target/bench-$([guid]::NewGuid())").FullName
+$env:WOX_MEASURE="$pwd/target/$Label.csv"
+$build=if($env:CARGO_TARGET_DIR){$env:CARGO_TARGET_DIR}else{"target"}
+Copy-Item target/sdk/dll/Everything64.dll "$build/release/deps" -Force
+cargo test --release --locked --offline desktop_test::stability -- --ignored --nocapture
+if($LASTEXITCODE){throw 'benchmark failed'}
+$data=Import-Csv $env:WOX_MEASURE | Select-Object -Skip 1
+foreach($key in 'wake_us','app_us','file_us','handles','gdi','user'){
+ $values=@($data|Where-Object {$_.$key}|ForEach-Object {[int]$_.$key})
+ $sorted=$values|Sort-Object
+ "$key n=$($values.Count) median=$($sorted[$values.Count/2-1]) p95=$($sorted[$values.Count*0.95-1]) max=$($sorted[-1]) first=$($values[0]) last=$($values[-1])"
+}
+}finally{$env:LOCALAPPDATA=$prev;Remove-Item Env:WOX_MEASURE -ErrorAction SilentlyContinue}

@@ -1,3 +1,4 @@
+param([string]$Directory="target/package/WoxRust-0.1.0-windows-x64",[switch]$NoSdk)
 $ErrorActionPreference='Stop'
 Set-Location "$PSScriptRoot/.."
 Add-Type @"
@@ -18,7 +19,7 @@ public static class M0Window {
 $testHome=(New-Item -ItemType Directory -Path ("target/m3-test-"+[guid]::NewGuid())).FullName
 $previousHome=$env:LOCALAPPDATA
 $env:LOCALAPPDATA=$testHome
-$exe=(Resolve-Path target/package/M3/wox-rust.exe).Path
+$exe=(Resolve-Path "$Directory/wox-rust.exe").Path
 if(![M0Window]::RegisterHotKey(0,42,3,32)){throw 'Shortcut unavailable'}
 try{
  $p=Start-Process $exe -WindowStyle Hidden -ArgumentList '--smoke' -PassThru -Wait
@@ -65,6 +66,7 @@ try{
     foreach($key in 40,34,33,38,116){[void][M0Window]::PostMessageW($edit,256,$key,0)}
     foreach($q in "co","code","中文","a"){[void][M0Window]::SendMessage($edit,12,0,$q)}
     Start-Sleep -Milliseconds 1400
+    if(!$NoSdk){
     [void][M0Window]::SendMessage($edit,12,0,"ext:pdf")
     Start-Sleep -Milliseconds 800
     [void][M0Window]::GetWindowRect($h,$rc)
@@ -76,6 +78,7 @@ try{
     Start-Sleep -Milliseconds 250
     if([M0Window]::SendMessage($edit,14,0,$null).ToInt32() -ne 7){throw "Restore failed"}
     "Everything + menu + Esc OK"
+    }
    }
    if([M0Window]::IsWindowVisible($h) -ne $expected){throw 'Toggle failed'}
  }
