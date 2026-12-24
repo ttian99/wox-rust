@@ -51,8 +51,10 @@ fn stability() {
         println!("window+init={init:?}, index ready={:?}", boot.elapsed());
         bench::fixture();
         let process = windows_sys::Win32::System::Threading::GetCurrentProcess();
-        for n in 0..=1000 {
-            let query: Vec<_> = format!("Sample App {n}")
+        let cycles = std::env::var("WOX_CYCLES").map_or(1000, |n| n.parse::<usize>().unwrap());
+        assert!((1000..=50000).contains(&cycles));
+        for n in 0..=cycles {
+            let query: Vec<_> = format!("Sample App {}", n % 5000)
                 .encode_utf16()
                 .chain([0])
                 .collect();
@@ -127,6 +129,7 @@ fn stability() {
                 .is_some_and(|s| s.eq_ignore_ascii_case(&sample.display().to_string())),
             "Everything did not return the indexed fixture"
         );
+        std::fs::remove_file(sample).unwrap();
         println!("combined filters OK");
         DestroyWindow(h);
         panel::shutdown();
@@ -240,6 +243,28 @@ fn launcher_render() {
         assert_eq!(bench::status().2, 1);
         SendMessageW(edit, WM_IME_ENDCOMPOSITION, 0, 0);
         assert_eq!(bench::status(), expected);
+        for sample in [
+            "：ｔｅｘｔ　b64　你好：📁",
+            "：ｃａｌｃ　1+2",
+            "：set 蓝牙",
+            "：text url e\u{301}👩‍💻",
+        ] {
+            let wide: Vec<u16> = sample.encode_utf16().chain([0]).collect();
+            for _ in 0..25 {
+                SetWindowTextW(edit, w!("："));
+                SendMessageW(edit, WM_IME_STARTCOMPOSITION, 0, 0);
+                SetWindowTextW(edit, wide.as_ptr());
+                assert_eq!(bench::status(), expected);
+                SendMessageW(edit, WM_IME_ENDCOMPOSITION, 0, 0);
+                assert_eq!(bench::status(), (false, false, 1), "{sample}");
+            }
+        }
+        let mut partial = vec![0x4e2du16; 1023];
+        partial.extend([0xd83d, 0]);
+        SetWindowTextW(edit, partial.as_ptr());
+        SendMessageW(edit, WM_IME_STARTCOMPOSITION, 0, 0);
+        SendMessageW(edit, WM_KILLFOCUS, 0, 0);
+        assert!(!IME.get());
         for _ in 0..10 {
             SetWindowTextW(edit, w!("："));
             assert_eq!(bench::status(), expected);

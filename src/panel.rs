@@ -155,13 +155,13 @@ impl Panel {
         }
         self.tools.clear();
         let q = self.query.raw.trim();
-        let rows = if let Some(term) = q.strip_prefix(":plug") {
+        let rows = if let Some(term) = crate::core::arguments(q, ":plug") {
             if self.external.is_empty() {
                 crate::plugins::rows(&self.cfg.plugins, term)
             } else {
                 self.external.clone()
             }
-        } else if q.starts_with(":dir") {
+        } else if crate::core::arguments(q, ":dir").is_some() {
             if self.external.is_empty() {
                 vec![(
                     "读取常用目录 / Loading folders…".into(),
@@ -171,7 +171,7 @@ impl Panel {
             } else {
                 self.external.clone()
             }
-        } else if q.starts_with(":bm") {
+        } else if crate::core::arguments(q, ":bm").is_some() {
             if !self.cfg.links {
                 vec![(
                     "链接已关闭 / Links disabled".into(),
@@ -189,7 +189,7 @@ impl Panel {
             }
         } else if q.is_empty() {
             self.home_rows()
-        } else if let Some(filter) = q.strip_prefix(":clip") {
+        } else if let Some(filter) = crate::core::arguments(q, ":clip") {
             self.clips.rows(filter, self.cfg.clips)
         } else if q.eq_ignore_ascii_case("b") || q.starts_with("b ") || q.starts_with("B ") {
             self.saved(q[1..].trim())
@@ -510,8 +510,10 @@ pub unsafe fn changed(h: HWND) {
         p.pending = navigating;
         p.search();
         p.pending = navigating
-            || (p.overlay.is_none() && p.query.raw.trim().starts_with(":dir"))
-            || (p.overlay.is_none() && p.cfg.links && p.query.raw.trim().starts_with(":bm"))
+            || (p.overlay.is_none() && crate::core::arguments(&p.query.raw, ":dir").is_some())
+            || (p.overlay.is_none()
+                && p.cfg.links
+                && crate::core::arguments(&p.query.raw, ":bm").is_some())
             || p.cfg.files
                 && p.tools.is_empty()
                 && p.overlay.is_none()
@@ -1236,7 +1238,10 @@ unsafe fn execute(h: HWND, a: Option<Action>) {
         Some(Action::Favorite(app)) => {
             PANEL.with_borrow_mut(|p| p.records.favorite(app.id, app.name));
             if !back(h) {
-                PANEL.with_borrow_mut(|p| p.search());
+                PANEL.with_borrow_mut(|p| {
+                    p.locked = false;
+                    p.search()
+                });
                 refresh(h);
             }
         }
@@ -1451,7 +1456,7 @@ pub unsafe fn key(h: HWND, key: u16, alt: bool) -> bool {
     }
     if !alt && GetKeyState(VK_CONTROL as i32) < 0 && matches!(key, VK_D | VK_DELETE) {
         let clip = PANEL.with_borrow(|p| {
-            if p.overlay.is_none() && p.query.raw.trim_start().starts_with(":clip") {
+            if p.overlay.is_none() && crate::core::arguments(&p.query.raw, ":clip").is_some() {
                 p.action(p.selected)
             } else {
                 None
@@ -1492,8 +1497,9 @@ pub unsafe fn key(h: HWND, key: u16, alt: bool) -> bool {
     }
     if !alt
         && key == VK_F8
-        && PANEL
-            .with_borrow(|p| p.query.raw.trim_start().starts_with(":clip") && p.overlay.is_none())
+        && PANEL.with_borrow(|p| {
+            crate::core::arguments(&p.query.raw, ":clip").is_some() && p.overlay.is_none()
+        })
     {
         PANEL.with_borrow_mut(|p| {
             p.clips = Default::default();
@@ -1676,9 +1682,10 @@ fn scroll() {
 #[ignore]
 fn launch_fixtures() {
     for i in 1..=2 {
-        let path = std::env::current_dir()
-            .unwrap()
-            .join(format!("target/fixture{i}.lnk"));
+        let path = std::path::PathBuf::from(
+            std::env::var_os("WOX_FIXTURES").expect("run scripts/verify-launch.ps1"),
+        )
+        .join(format!("fixture{i}.lnk"));
         assert!(open(&App {
             id: path.display().to_string(),
             name: String::new(),
@@ -1789,7 +1796,7 @@ pub unsafe fn menu(h: HWND, mouse: Option<isize>) {
         } else {
             p.selected
         };
-        if p.query.raw.trim_start().starts_with(":clip") {
+        if crate::core::arguments(&p.query.raw, ":clip").is_some() {
             let Action::Text(s) = p.action(n)? else {
                 return None;
             };

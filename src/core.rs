@@ -63,6 +63,19 @@ impl Query {
         self.seq == id && !self.raw.trim().is_empty()
     }
 }
+pub fn arguments<'a>(query: &'a str, command: &str) -> Option<&'a str> {
+    query
+        .trim_start()
+        .strip_prefix(command)
+        .filter(|s| s.is_empty() || s.starts_with(char::is_whitespace))
+}
+#[test]
+fn command_boundary() {
+    assert_eq!(arguments(" :bm　中文", ":bm"), Some("　中文"));
+    assert_eq!(arguments(":bm", ":bm"), Some(""));
+    assert!(arguments(":bmp", ":bm").is_none());
+    assert!(arguments(":plugin", ":plug").is_none());
+}
 #[test]
 fn routing() {
     let mut q = Query::default();

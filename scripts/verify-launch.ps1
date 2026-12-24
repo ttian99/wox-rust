@@ -1,6 +1,6 @@
 $ErrorActionPreference='Stop'
 Set-Location "$PSScriptRoot/.."
-$root=(Resolve-Path target).Path
+$root=(New-Item -ItemType Directory "target/launch-$([guid]::NewGuid())").FullName
 $ws=New-Object -ComObject WScript.Shell
 $token=[guid]::NewGuid().ToString()
 foreach($i in 1,2){
@@ -12,7 +12,8 @@ foreach($i in 1,2){
  $link.WindowStyle=7
  $link.Save()
 }
-cargo test --offline --release -- --ignored --skip desktop_test --nocapture
+$env:WOX_FIXTURES=$root
+try{cargo test --locked --offline panel::launch_fixtures -- --ignored --exact}finally{Remove-Item Env:WOX_FIXTURES}
 if($LASTEXITCODE){throw 'Launch test failed'}
 Start-Sleep -Seconds 1
 foreach($i in 1,2){

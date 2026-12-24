@@ -1,6 +1,11 @@
-Wox Rust 标准版 0.9.0 · Windows x64
+Wox Rust 标准版 1.0.0 · Windows x64
 ====================================
 解压到固定目录，保留 Everything64.dll 和程序在同一目录。退出此前的 Rust 实例，双击 wox-rust.exe。程序驻留托盘。文件混搜需要另行安装并运行 Everything，缺少它仍可搜索程序。本版本未签名。
+
+1.0.0 安装和升级
+  ZIP 免安装，MSI 安装到当前用户的 %LOCALAPPDATA%\Programs\WoxRust，可通过开始菜单启动，在 Windows 已安装的应用中卸载。二者共用 %LOCALAPPDATA%\WoxRust 下的配置、索引和历史，卸载保留这些数据。升级前请退出托盘实例并备份数据目录。若启用了登录启动，更换路径或卸载前请先关闭，迁移后可重新开启。
+  兼容已有版本 1 配置格式，读取失败时尝试 settings.bak。配置及备份来自更高格式版本时拒绝覆盖。程序异常中断后下次启动重建索引。
+  安装包未签名，使用前可通过 Get-FileHash 校验 SHA-256。文件搜索依赖单独运行的 Everything。
 
 快速开始
   Ctrl + Alt + Space   唤起或隐藏。原版 Wox 仍可保留 Alt + Space。

@@ -4,6 +4,7 @@ pub struct Index {
     pub apps: Vec<App>,
     keys: Vec<Vec<Key>>,
     masks: Vec<u64>,
+    previous: std::cell::RefCell<(String, Vec<usize>)>,
 }
 // A missing byte rules out a match. Collisions only trigger a full check.
 fn mask(text: &str) -> u64 {
@@ -179,7 +180,12 @@ impl Index {
             .iter()
             .map(|group| group.iter().fold(0, |m, k| m | mask(&k.text)))
             .collect();
-        Self { apps, keys, masks }
+        Self {
+            apps,
+            keys,
+            masks,
+            previous: Default::default(),
+        }
     }
     pub fn find(&self, q: &str) -> Vec<Hit> {
         let mut hits = self.candidates(q);
@@ -194,7 +200,18 @@ impl Index {
         let terms: Vec<_> = query.split_whitespace().collect();
         let required = terms.iter().fold(0, |m, t| m | mask(t));
         let mut hits = Vec::new();
-        for (index, keys) in self.keys.iter().enumerate() {
+        // Extending one token can only remove matches, including subsequences.
+        // Multi-token queries may reorder terms or combine different keys.
+        let mut previous = self.previous.borrow_mut();
+        let narrow = terms.len() == 1 && !previous.0.is_empty() && query.starts_with(&previous.0);
+        let count = if narrow {
+            previous.1.len()
+        } else {
+            self.keys.len()
+        };
+        for i in 0..count {
+            let index = if narrow { previous.1[i] } else { i };
+            let keys = &self.keys[index];
             if self.masks[index] & required != required {
                 continue;
             }
@@ -215,6 +232,13 @@ impl Index {
             }
         }
 
+        previous.1.clear();
+        if terms.len() == 1 && hits.len() <= 2048 {
+            previous.0 = query;
+            previous.1.extend(hits.iter().map(|h| h.index));
+        } else {
+            previous.0.clear();
+        }
         hits
     }
 }
@@ -286,6 +310,50 @@ mod tests {
         }
         assert_eq!(idx.find("psc")[0].marks, [0, 5, 11]);
         assert_eq!(idx.find("abc")[0].index, 3);
+    }
+    #[test]
+    fn incremental_matches_full_scan() {
+        let make = || {
+            Index::new(
+                vec![
+                    app("Visual Studio Code"),
+                    app("微信"),
+                    app("重庆银行"),
+                    app("VS Editor"),
+                    app("Code - X"),
+                    app("👩‍💻"),
+                ],
+                true,
+            )
+        };
+        let idx = make();
+        let results = |index: &Index, q| {
+            index
+                .find(q)
+                .into_iter()
+                .map(|h| (h.index, h.score, h.marks))
+                .collect::<Vec<_>>()
+        };
+        for query in [
+            "v",
+            "vs",
+            "vsc",
+            "vs",
+            "vs code",
+            "code visual",
+            "w",
+            "wx",
+            "微",
+            "微信",
+            "cq",
+            "cqyh",
+            "z",
+            "zz",
+            "👩",
+            "👩‍💻",
+        ] {
+            assert_eq!(results(&idx, query), results(&make(), query), "{query}");
+        }
     }
     #[test]
     fn unordered_terms() {

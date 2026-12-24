@@ -22,7 +22,29 @@ enum Change {
     Disable(bool),
     Clear,
 }
+#[test]
+fn upgrade_records() {
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch("CREATE TABLE history(n INTEGER PRIMARY KEY,q TEXT UNIQUE);INSERT INTO history VALUES(1,'旧记录');PRAGMA user_version=1;").unwrap();
+    migrate(&db).unwrap();
+    migrate(&db).unwrap();
+    assert_eq!(
+        db.query_row("SELECT q FROM history", [], |r| r.get::<_, String>(0))
+            .unwrap(),
+        "旧记录"
+    );
+    db.execute_batch("PRAGMA user_version=99").unwrap();
+    assert!(migrate(&db).is_err());
+    assert_eq!(
+        db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        99
+    );
+}
 fn migrate(db: &Connection) -> Result<()> {
+    if db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? > 1 {
+        return Err(rusqlite::Error::InvalidQuery);
+    }
     db.execute_batch(
         "PRAGMA busy_timeout=2000; BEGIN;
 CREATE TABLE IF NOT EXISTS launches(n INTEGER PRIMARY KEY,id TEXT UNIQUE,name TEXT);
@@ -54,7 +76,7 @@ fn apply(db: &mut Connection, c: Change) -> Result<()> {
                 )?;
             }
             t.execute(
-                "INSERT INTO counts VALUES(?,1) ON CONFLICT(id) DO UPDATE SET n=n+1",
+                "INSERT INTO counts VALUES(?,1) ON CONFLICT(id) DO UPDATE SET n=min(2147483647,n+1)",
                 [id],
             )?;
         }
@@ -171,7 +193,8 @@ impl Records {
                 self.choices.remove(&self.recent.pop().unwrap());
             }
         }
-        *self.counts.entry(id.into()).or_default() += 1;
+        let count = self.counts.entry(id.into()).or_default();
+        *count = count.saturating_add(1);
         self.send(Change::Use(q, id.into(), name.into()))
     }
     pub fn preferred(&self, q: &str) -> Option<&String> {

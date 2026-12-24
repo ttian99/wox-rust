@@ -1,9 +1,11 @@
-param([string]$Label="baseline")
+param([string]$Label="baseline",[ValidateRange(1000,50000)][int]$Cycles=1000)
 $ErrorActionPreference="Stop"
 Set-Location "$PSScriptRoot/.."
 $prev=$env:LOCALAPPDATA
+$oldCycles=$env:WOX_CYCLES
 try{
 $env:LOCALAPPDATA=(New-Item -ItemType Directory -Path "target/bench-$([guid]::NewGuid())").FullName
+$env:WOX_CYCLES="$Cycles"
 $env:WOX_MEASURE="$pwd/target/$Label.csv"
 $build=if($env:CARGO_TARGET_DIR){$env:CARGO_TARGET_DIR}else{"target"}
 Copy-Item target/sdk/dll/Everything64.dll "$build/release/deps" -Force
@@ -15,4 +17,14 @@ foreach($key in 'wake_us','app_us','file_us','handles','gdi','user','private_byt
  $sorted=$values|Sort-Object
  "$key n=$($values.Count) median=$($sorted[$values.Count/2-1]) p95=$($sorted[$values.Count*0.95-1]) max=$($sorted[-1]) first=$($values[0]) last=$($values[-1])"
 }
-}finally{$env:LOCALAPPDATA=$prev;Remove-Item Env:WOX_MEASURE -ErrorAction SilentlyContinue}
+if($data.Count -ne $Cycles){throw "Missing samples"}
+if($Cycles -ge 3000){
+ foreach($metric in 'handles','gdi','user','private_bytes'){
+ $early=($data[100..299]|Measure-Object -Property $metric -Average).Average
+ $late=($data[-200..-1]|Measure-Object -Property $metric -Average).Average
+ $limit=if($metric -eq 'private_bytes'){4MB}else{16}
+ "$metric growth=$([math]::Round($late-$early,2))"
+ if($late-$early -gt $limit){throw "Resource growth: $metric"}
+ }
+}
+}finally{$env:WOX_CYCLES=$oldCycles;$env:LOCALAPPDATA=$prev;Remove-Item Env:WOX_MEASURE -ErrorAction SilentlyContinue}

@@ -140,10 +140,16 @@ const OPS: [(&str, &str); 6] = [
     ("url", "URL 编码"),
     ("unurl", "URL 解码"),
 ];
+#[test]
+fn ime_separator() {
+    let data = "Ａ：你好　📂";
+    let result = rows(&format!("　b64　{data}"));
+    assert!(matches!(&result[0].2,Action::Text(s) if decode(s).as_deref()==Some(data)));
+}
 pub fn rows(term: &str) -> Vec<Row> {
     let (op, value) = term
         .trim_start()
-        .split_once(' ')
+        .split_once(char::is_whitespace)
         .unwrap_or((term.trim(), ""));
     if !OPS.iter().any(|(key, _)| op == *key) {
         let list: Vec<_> = OPS

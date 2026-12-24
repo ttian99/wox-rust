@@ -71,6 +71,66 @@ fn resource(out: &mut Vec<u8>, kind: u32, id: u32, data: &[u8]) {
     out.extend(data);
     out.resize(out.len().next_multiple_of(4), 0);
 }
+// Encode the native VERSIONINFO resource without a separate resource compiler.
+fn version_node(key: &str, kind: u16, value: &[u8], children: &[Vec<u8>]) -> Vec<u8> {
+    let mut out = vec![0, 0];
+    let length = if kind == 1 {
+        value.len() / 2
+    } else {
+        value.len()
+    };
+    out.extend((length as u16).to_le_bytes());
+    out.extend(kind.to_le_bytes());
+    out.extend(utf16(key));
+    out.resize(out.len().next_multiple_of(4), 0);
+    out.extend(value);
+    for child in children {
+        out.resize(out.len().next_multiple_of(4), 0);
+        out.extend(child);
+    }
+    let n = u16::try_from(out.len()).unwrap();
+    out[..2].copy_from_slice(&n.to_le_bytes());
+    out
+}
+fn utf16(value: &str) -> Vec<u8> {
+    value
+        .encode_utf16()
+        .chain([0])
+        .flat_map(u16::to_le_bytes)
+        .collect()
+}
+fn version_info() -> Vec<u8> {
+    let v = env!("CARGO_PKG_VERSION");
+    let parts: Vec<u32> = v.split('.').map(|x| x.parse().unwrap()).collect();
+    let hi = parts[0] << 16 | parts[1];
+    let lo = parts[2] << 16;
+    let data: Vec<u8> = [
+        0xfeef04bd, 0x10000, hi, lo, hi, lo, 0x3f, 0, 0x40004, 1, 0, 0, 0,
+    ]
+    .into_iter()
+    .flat_map(u32::to_le_bytes)
+    .collect();
+    let strings = [
+        ("FileDescription", "Wox Rust"),
+        ("ProductName", "Wox Rust"),
+        ("FileVersion", v),
+        ("ProductVersion", v),
+        ("OriginalFilename", "wox-rust.exe"),
+        ("InternalName", "wox-rust"),
+    ]
+    .map(|(k, s)| version_node(k, 1, &utf16(s), &[]));
+    let table = version_node("040904B0", 1, &[], &strings);
+    let lang = version_node("Translation", 0, &[9, 4, 176, 4], &[]);
+    version_node(
+        "VS_VERSION_INFO",
+        0,
+        &data,
+        &[
+            version_node("StringFileInfo", 1, &[], &[table]),
+            version_node("VarFileInfo", 1, &[], &[lang]),
+        ],
+    )
+}
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     let dir = PathBuf::from(env::var_os("OUT_DIR").unwrap());
@@ -87,6 +147,7 @@ fn main() {
         group.extend(id.to_le_bytes());
     }
     resource(&mut out, 14, 101, &group);
+    resource(&mut out, 16, 1, &version_info());
     let res = dir.join("launcher.res");
     fs::write(&res, out).unwrap();
     let input = if env::var("CARGO_CFG_TARGET_ENV").unwrap() == "gnu" {

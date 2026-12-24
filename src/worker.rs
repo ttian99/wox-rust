@@ -251,7 +251,7 @@ impl Worker {
                 if q.trim().is_empty() {
                     continue;
                 }
-                if let Some(term) = q.trim().strip_prefix(":dir") {
+                if let Some(term) = crate::core::arguments(q.trim(), ":dir") {
                     let rows =
                         crate::tools::directories(&crate::config::Config::load(&home()), term);
                     if reply.send(Event::Rows(seq, rows)).is_err() {
@@ -260,7 +260,7 @@ impl Worker {
                     signal();
                     continue;
                 }
-                if let Some(term) = q.trim().strip_prefix(":bm") {
+                if let Some(term) = crate::core::arguments(q.trim(), ":bm") {
                     let rows = library.search(home().parent().unwrap(), term);
                     if reply.send(Event::Rows(seq, rows)).is_err() {
                         break;

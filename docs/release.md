@@ -1,0 +1,41 @@
+# Wox Rust 1.0.0 发布与验收
+
+[使用说明](README.txt) · [插件协议](plugins.md) · [进度和实测数据](wox-rust-development-plan.md)
+
+## 选择安装方式
+
+| 项目 | 免安装 ZIP | 当前用户 MSI |
+|---|---|---|
+| 启动方式 | 解压后双击 wox-rust.exe | 从开始菜单启动 Wox Rust |
+| 程序位置 | 用户选择的目录 | %LOCALAPPDATA%\Programs\WoxRust |
+| 移除 | 退出托盘后移除解压目录 | 退出托盘后从 Windows 已安装的应用卸载 |
+
+两种方式共用 %LOCALAPPDATA%\WoxRust，包含设置、历史数据库、索引和日志。ZIP 仅免安装，不隔离个人数据。关闭旧版后备份整个数据目录。若移动程序，先在旧版关闭开机启动，再在新版启用。MSI 不主动修改用户偏好，不删除个人数据。回退前应退出程序、卸载安装版并恢复备份。配置文件格式与数据库版本继续使用 1，旧版的可选字段由默认值补齐。遇到较新的数据库版本会暂停记录，避免修改原库。
+
+本地构建未签名，无自动更新。分发时提供同一次构建的 SHA-256 文件。校验时将 Get-FileHash 输出与可信渠道保存的摘要核对。重新打包可能改变时间戳或 MSI 包代码。
+
+## 构建环境
+
+在 Windows x64 交互桌面上使用 PowerShell 7、Rust MSVC 工具链、微软 C++ 构建工具、makecab 和 Windows Installer。离线构建需要已缓存的 Cargo.lock 依赖及 Rust 许可文件。准备 target/sdk/dll/Everything64.dll 和 target/sdk/src/Everything.c。脚本会校验 SDK DLL 和第三方许可。完整测试需要运行 Everything 并允许索引测试目录，退出已有 Wox Rust，释放默认热键。
+
+## 从仓库根目录执行
+
+```powershell
+cargo fmt --check
+cargo clippy --target-dir target/lint --locked --offline --all-targets -- -D warnings
+cargo test --locked --offline
+cargo build --locked --offline --example echo
+cargo test --locked --offline -- --ignored --skip stability --skip launch_fixtures --test-threads=1
+./scripts/verify-launch.ps1
+./scripts/release.ps1
+./scripts/measure.ps1 -Label release -Cycles 5000
+./scripts/verify-release.ps1
+```
+
+每一步通过后再继续。verify-launch 会创建两个临时快捷方式，检查命令行参数和工作目录，并启动系统计算器。measure 使用隔离数据目录，每十轮进行一次文件查询。至少 3000 轮时还会比较预热后和末尾各 200 个样本的均值，私有内存增幅上限为 4 MiB，句柄、GDI 和 USER 对象各为 16。性能门槛见开发计划。
+
+release 脚本从 Cargo.toml 读取版本并校验 EXE 版本资源。target/package 下生成同名前缀的程序目录、ZIP、MSI、逐文件 CSV 和两个 SHA-256 文件。verify-release 校验 ZIP 和 MSI 管理解包结果，运行两轮完整桌面测试以及一轮无 SDK 降级测试。管理解包不注册安装，不验证实际开始菜单、卸载或修复。对外分发前建议在干净的 Windows 用户环境补做安装与卸载测试。
+
+## 版本维护
+
+正式版本使用三段数字。修改 Cargo.toml 时同步更新 Cargo.lock、使用说明及 verify-window.ps1 单独运行时的默认路径。MSI 当前是首发包。下一次大版本升级需要新 ProductCode、相同 UpgradeCode 和升级检测及移除旧版的安装序列，现有包不提供跨版本自动升级。确认测试通过后将源码和文档提交一次，并在对应提交创建带注释的本地版本标签。二进制发布物留在 target 目录。

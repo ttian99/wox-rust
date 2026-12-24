@@ -152,8 +152,15 @@ impl Config {
         }
         Ok(())
     }
+    fn bytes(file: &Path) -> std::io::Result<Vec<u8>> {
+        let mut bytes = fs::read(file)?;
+        if bytes.starts_with(b"\xef\xbb\xbf") {
+            bytes.drain(..3);
+        }
+        Ok(bytes)
+    }
     fn read(file: &Path) -> Option<Self> {
-        let c: Config = serde_json::from_slice(&fs::read(file).ok()?).ok()?;
+        let c: Config = serde_json::from_slice(&Self::bytes(file).ok()?).ok()?;
         c.validate().ok()?;
         Some(c)
     }
@@ -166,7 +173,7 @@ impl Config {
             })
     }
     pub fn transfer(file: &Path) -> Result<Self, String> {
-        let bytes = fs::read(file).map_err(|e| e.to_string())?;
+        let bytes = Self::bytes(file).map_err(|e| e.to_string())?;
         let data: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
         if data["version"] != 1 || !data["hotkey"].is_string() || !data["templates"].is_object() {
             return Err("无效的配置文件 / Invalid configuration".into());
@@ -194,6 +201,25 @@ impl Config {
         let write = || -> std::io::Result<()> {
             fs::create_dir_all(dir)?;
             let file = dir.join("settings.json");
+            // A downgrade must not replace settings or backups from a newer schema.
+            for path in [&file, &dir.join("settings.bak")] {
+                match Self::bytes(path) {
+                    Ok(bytes) => {
+                        if serde_json::from_slice::<serde_json::Value>(&bytes)
+                            .ok()
+                            .and_then(|v| v["version"].as_u64())
+                            .is_some_and(|v| v > 1)
+                        {
+                            return Err(std::io::Error::new(
+                                std::io::ErrorKind::Unsupported,
+                                "配置来自更高版本 / Newer settings schema",
+                            ));
+                        }
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(err) => return Err(err),
+                }
+            }
             let tmp = dir.join("settings.tmp");
             fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
             if Self::read(&file).is_some() {
@@ -244,6 +270,18 @@ fn settings() {
     fs::remove_file(copy).unwrap();
     fs::write(dir.join("settings.json"), "broken").unwrap();
     assert_eq!(Config::load(&dir), Config::default());
+    let file = dir.join("settings.json");
+    fs::write(&file, "\u{feff}{\"version\":1,\"rows\":7}").unwrap();
+    let old = Config::load(&dir);
+    assert_eq!(old.rows, 7);
+    assert!(old.plugins.is_empty());
+    old.save(&dir).unwrap();
+    fs::write(&file, "{").unwrap();
+    assert_eq!(Config::load(&dir), old);
+    let newer = br#"{"version":99,"extra":"keep"}"#;
+    fs::write(&file, newer).unwrap();
+    assert!(old.save(&dir).is_err());
+    assert_eq!(fs::read(&file).unwrap(), newer);
     for f in ["settings.json", "settings.bak"] {
         fs::remove_file(dir.join(f)).unwrap()
     }

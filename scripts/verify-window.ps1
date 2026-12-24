@@ -1,4 +1,4 @@
-param([string]$Directory="target/package/WoxRust-0.9.0-windows-x64",[switch]$NoSdk)
+param([string]$Directory="target/package/WoxRust-1.0.0-windows-x64",[switch]$NoSdk)
 $ErrorActionPreference='Stop'
 Set-Location "$PSScriptRoot/.."
 Add-Type @"
@@ -56,7 +56,7 @@ try{
       if($code -eq 0x3a){$menuHeight=$height}
       if($height -le $before -or $height -ne $menuHeight){throw "Colon menu mismatch"}
     }
-    foreach($q in "：set 蓝牙",":file ：","报告：测试","：sys",":file ：","："){
+    foreach($q in "：set 蓝牙","：ｔｅｘｔ　b64　你好：📁","：ｃａｌｃ　1+2",":file ：","报告：测试","：sys",":file ：","："){
       [void][M0Window]::SendMessage($edit,12,0,$q)
       Start-Sleep -Milliseconds 300
       if($first.HasExited -or $first.Responding -eq $false){throw "Unresponsive after $q"}
