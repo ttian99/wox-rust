@@ -221,6 +221,13 @@ fn launcher_render() {
             expected.2,
             crate::tools::route(":", &Default::default()).len()
         );
+        SetWindowTextW(edit, w!("：set 蓝牙"));
+        SendMessageW(edit, WM_IME_STARTCOMPOSITION, 0, 0);
+        assert!(composing(edit));
+        SetWindowTextW(edit, w!("："));
+        assert_eq!(bench::status().2, 1);
+        SendMessageW(edit, WM_IME_ENDCOMPOSITION, 0, 0);
+        assert_eq!(bench::status(), expected);
         for _ in 0..10 {
             SetWindowTextW(edit, w!("："));
             assert_eq!(bench::status(), expected);

@@ -42,6 +42,7 @@ mod catalog;
 mod config;
 mod panel;
 mod records;
+mod recovery;
 mod search;
 mod settings;
 mod tools;

@@ -49,7 +49,8 @@ impl Key {
         for c in term.chars() {
             positions.push(iter.find(|(_, v)| *v == c)?.0)
         }
-        Some((400, positions))
+        let gaps = positions.last()? + 1 - positions[0] - positions.len();
+        Some((400 - 3 * gaps.min(32) as i32, positions))
     }
     fn score(&self, term: &str, index: usize) -> Option<Hit> {
         let (base, positions) = self.positions(term)?;
@@ -112,6 +113,29 @@ impl Index {
                     },
                     penalty: 0,
                 }];
+                // Preserve character offsets when indexing CamelCase and separator initials.
+                let mut prev = ' ';
+                let mut initials = String::new();
+                let mut offsets = vec![];
+                let mut compound = false;
+                for (i, c) in a.name.chars().enumerate() {
+                    let camel = c.is_uppercase() && prev.is_lowercase();
+                    if c.is_alphanumeric() && (camel || !prev.is_alphanumeric()) {
+                        compound |= camel || (prev != ' ' && i > 0);
+                        for ch in c.to_lowercase() {
+                            initials.push(ch);
+                            offsets.push(i);
+                        }
+                    }
+                    prev = c;
+                }
+                if compound && offsets.len() > 1 {
+                    keys.push(Key {
+                        text: initials,
+                        map: offsets,
+                        penalty: 125,
+                    });
+                }
                 if !a.alias.is_empty() {
                     keys.push(Key {
                         text: a.alias.to_lowercase(),
@@ -124,13 +148,18 @@ impl Index {
                     for initial in [false, true] {
                         let mut text = String::new();
                         let mut map = vec![];
-                        for (i, c) in a.name.chars().enumerate() {
-                            let s = if c == '乐' && i > 0 && a.name.chars().nth(i - 1) == Some('音')
-                            {
-                                "yue".to_string()
-                            } else {
-                                crate::providers::plain(&c.to_string()).to_lowercase()
+                        let mut chars = a.name.chars().enumerate().peekable();
+                        let mut prev = ' ';
+                        while let Some((i, c)) = chars.next() {
+                            let next = chars.peek().map(|x| x.1);
+                            let s = match (prev, c, next) {
+                                ('音', '乐', _) => "yue".into(),
+                                ('银', '行', _) => "hang".into(),
+                                (_, '重', Some('庆')) => "chong".into(),
+                                (_, '长', Some('沙' | '城' | '安')) => "chang".into(),
+                                _ => crate::providers::plain(&c.to_string()).to_lowercase(),
                             };
+                            prev = c;
                             for ch in s.chars().take(if initial { 1 } else { usize::MAX }) {
                                 text.push(ch);
                                 map.push(i)
@@ -153,6 +182,11 @@ impl Index {
         Self { apps, keys, masks }
     }
     pub fn find(&self, q: &str) -> Vec<Hit> {
+        let mut hits = self.candidates(q);
+        hits.sort_unstable_by_key(|h| (-h.score, h.index));
+        hits
+    }
+    pub fn candidates(&self, q: &str) -> Vec<Hit> {
         let query = q.trim().to_lowercase();
         if query.is_empty() {
             return vec![];
@@ -180,7 +214,6 @@ impl Index {
                 hits.push(h)
             }
         }
-        hits.sort_by_key(|h| (-h.score, h.index));
 
         hits
     }
@@ -235,6 +268,24 @@ mod tests {
         }
         assert_eq!(idx.find("weixin")[0].marks, [0, 1]);
         assert!(Index::new(vec![app("微信")], false).find("wx").is_empty());
+    }
+    #[test]
+    fn compound_matches() {
+        let idx = Index::new(
+            vec![
+                app("重庆银行"),
+                app("PowerShell-Core"),
+                app("axxxbc"),
+                app("axbcxx"),
+            ],
+            true,
+        );
+        #[cfg(feature = "pinyin")]
+        for q in ["cqyh", "chongqingyinhang", "重庆 yh"] {
+            assert_eq!(idx.find(q)[0].marks, [0, 1, 2, 3]);
+        }
+        assert_eq!(idx.find("psc")[0].marks, [0, 5, 11]);
+        assert_eq!(idx.find("abc")[0].index, 3);
     }
     #[test]
     fn unordered_terms() {

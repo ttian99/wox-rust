@@ -47,7 +47,7 @@ pub fn colors() -> Colors {
 }
 fn update_theme() {
     use winreg::{RegKey, enums::*};
-    let mode = crate::panel::config().0.theme;
+    let mode = crate::panel::appearance(|cfg| cfg.theme);
     let light = mode == 1
         || (mode == 0
             && RegKey::predef(HKEY_CURRENT_USER)
@@ -61,7 +61,7 @@ unsafe fn show(h: HWND) {
     update_theme();
     InvalidateRect(h, null(), 1);
     InvalidateRect(GetDlgItem(h, EDIT), null(), 1);
-    let opacity = crate::panel::config().0.opacity;
+    let opacity = crate::panel::appearance(|cfg| cfg.opacity);
     let style = GetWindowLongW(h, GWL_EXSTYLE) as u32;
     if opacity < 100 {
         SetWindowLongW(h, GWL_EXSTYLE, (style | WS_EX_LAYERED) as _);
@@ -81,7 +81,7 @@ unsafe fn show(h: HWND) {
     SetForegroundWindow(h);
     SetFocus(edit);
     crate::panel::changed(h);
-    match crate::panel::config().0.mode {
+    match crate::panel::appearance(|cfg| cfg.mode) {
         1 => {
             SendMessageW(edit, 0xb1, GetWindowTextLengthW(edit) as usize, -1);
         }
@@ -104,12 +104,20 @@ fn layout(r: RECT, dpi: i32, height: i32, logical_width: i32) -> (i32, i32, i32)
 unsafe fn position(h: HWND, monitor: HMONITOR, flags: u32) {
     let mut info: MONITORINFO = zeroed();
     info.cbSize = size_of::<MONITORINFO>() as _;
-    GetMonitorInfoW(monitor, &mut info);
+    if GetMonitorInfoW(monitor, &mut info) == 0 {
+        return;
+    }
     let r = info.rcWork;
     let (mut x, mut y) = (96, 96);
     GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y);
+    crate::panel::work_area(r.top, r.bottom, y as i32);
     let height = crate::panel::height(y as i32);
-    let (left, top, width) = layout(r, x as i32, height, crate::panel::config().0.width);
+    let (left, top, width) = layout(
+        r,
+        x as i32,
+        height,
+        crate::panel::appearance(|cfg| cfg.width),
+    );
     SetWindowPos(h, HWND_TOPMOST, left, top, width, height, flags);
 }
 pub unsafe fn app_icon(size: i32) -> HICON {
@@ -182,7 +190,11 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
         WM_RBUTTONUP => crate::panel::menu(h, Some(b)),
         WM_LBUTTONUP => crate::panel::click(h, b),
         crate::panel::READY => crate::panel::ready(h),
-        WM_COMMAND if a >> 16 == 0x300 => crate::panel::changed(h),
+        WM_COMMAND if a >> 16 == 0x300 => {
+            if !IME.get() {
+                crate::panel::changed(h)
+            }
+        }
         n if n == WM_APP + 3 => crate::settings::show(h),
         WM_HOTKEY => {
             if IsWindowVisible(h) != 0 {
@@ -196,15 +208,12 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
         }
         WM_DPICHANGED => {
             let r = &*(b as *const RECT);
-            SetWindowPos(
+            position(
                 h,
-                null_mut(),
-                r.left,
-                r.top,
-                r.right - r.left,
-                r.bottom - r.top,
+                MonitorFromRect(r, MONITOR_DEFAULTTONEAREST),
                 SWP_NOACTIVATE | SWP_NOZORDER,
             );
+            SendMessageW(h, WM_SIZE, 0, 0);
         }
         WM_SIZE => {
             let d = GetDpiForWindow(h) as i32;
@@ -257,7 +266,14 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
         WM_PRINTCLIENT => {
             paint_buffered(h, a as _);
         }
-        WM_SETTINGCHANGE | WM_THEMECHANGED => {
+        WM_SETTINGCHANGE | WM_THEMECHANGED | WM_DISPLAYCHANGE => {
+            if IsWindowVisible(h) != 0 {
+                position(
+                    h,
+                    MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST),
+                    SWP_NOACTIVATE | SWP_NOZORDER,
+                );
+            }
             update_theme();
             InvalidateRect(h, null(), 1);
             InvalidateRect(GetDlgItem(h, EDIT), null(), 1);
@@ -313,7 +329,31 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
     }
     0
 }
+thread_local! {static IME: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };}
+unsafe extern "system" fn input_proc(
+    edit: HWND,
+    msg: u32,
+    a: usize,
+    b: isize,
+    _: usize,
+    _: usize,
+) -> isize {
+    if msg == WM_IME_STARTCOMPOSITION {
+        IME.set(true);
+    }
+    let result = DefSubclassProc(edit, msg, a, b);
+    if matches!(msg, WM_IME_ENDCOMPOSITION | WM_KILLFOCUS | WM_NCDESTROY)
+        && IME.replace(false)
+        && msg != WM_NCDESTROY
+    {
+        crate::panel::changed(GetParent(edit));
+    }
+    result
+}
 unsafe fn composing(edit: HWND) -> bool {
+    if IME.get() {
+        return true;
+    }
     let im = ImmGetContext(edit);
     if im.is_null() {
         return false;
@@ -331,11 +371,13 @@ pub fn run() {
         if mutex.is_null() || GetLastError() == ERROR_ALREADY_EXISTS {
             std::process::exit(3)
         }
+        let session = crate::recovery::Session::start();
         let (h, edit) = create_window();
         crate::panel::init(h);
         if !tray(h, NIM_ADD) {
             DestroyWindow(h);
             crate::panel::shutdown();
+            session.finish();
             std::process::exit(4)
         }
         let ok = crate::settings::bind(h);
@@ -347,6 +389,7 @@ pub fn run() {
             assert_eq!(IsWindowVisible(h), 0);
             DestroyWindow(h);
             crate::panel::shutdown();
+            session.finish();
             std::process::exit(if ok { 0 } else { 2 })
         }
         if !ok {
@@ -383,6 +426,7 @@ pub fn run() {
             DispatchMessageW(&msg);
         }
         crate::panel::shutdown();
+        session.finish();
         CloseHandle(mutex);
     }
 }
@@ -440,13 +484,14 @@ unsafe fn create_window() -> (HWND, HWND) {
         null(),
     );
     assert!(!edit.is_null());
+    SetWindowSubclass(edit, Some(input_proc), 1, 0);
     SendMessageW(edit, 0xc5, 1024, 0);
     (h, edit)
 }
 
 #[test]
 fn scaled_layout() {
-    for dpi in [96, 120, 144] {
+    for dpi in [96, 120, 144, 192] {
         for left in [-1920, 0, 1920] {
             let r = RECT {
                 left,

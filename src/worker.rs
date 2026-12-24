@@ -277,7 +277,10 @@ impl Worker {
             let header =
                 |r: &crate::catalog::Rules| format!("{}\n", serde_json::to_string(r).unwrap());
             let mut previous = None;
-            if let Ok(raw) = fs::read_to_string(&file) {
+            if let Some(raw) = (!crate::recovery::rebuild())
+                .then(|| fs::read_to_string(&file).ok())
+                .flatten()
+            {
                 if let Some(items) = raw.strip_prefix(&header(&rules())).and_then(decode) {
                     previous = Some(fingerprint(&raw));
                     let _ = tx.send(Event::Snapshot(items));

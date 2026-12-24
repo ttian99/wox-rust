@@ -12,6 +12,7 @@ use windows_sys::{
 pub const READY: u32 = WM_APP + 2;
 #[derive(Default)]
 struct Panel {
+    work: Option<(i32, i32, usize)>,
     pointer: Option<isize>,
     wheel_delta: i32,
     clips: crate::clips::History,
@@ -262,18 +263,17 @@ impl Panel {
         let mut seen = std::collections::HashSet::new();
         self.rows_data.clear();
         self.hits = if self.cfg.programs && crate::filters::request(q).is_none() {
-            self.idx.find(&self.query.raw)
+            self.idx.candidates(&self.query.raw)
         } else {
             vec![]
         };
-        for hit in &mut self.hits {
-            let app = self.idx.apps[hit.index].clone();
-            if !self.files.is_empty() {
-                seen.insert(app.id.to_lowercase());
+        let programs = &self.idx.apps;
+        if !self.files.is_empty() {
+            for hit in &self.hits {
+                seen.insert(programs[hit.index].id.to_lowercase());
             }
-            hit.index = self.rows_data.len();
-            self.rows_data.push(app);
         }
+        let mut files = Vec::with_capacity(self.files.len());
         let q = self.query.raw.trim();
         for (n, id) in self.files.iter().enumerate() {
             if !seen.insert(id.to_lowercase()) {
@@ -291,47 +291,64 @@ impl Panel {
                 300
             } - n as i32;
             self.hits.push(Hit {
-                index: self.rows_data.len(),
+                index: programs.len() + files.len(),
                 marks,
                 score,
             });
-            self.rows_data.push(App {
+            files.push(App {
                 name,
                 id: id.clone(),
                 source: Source::File,
                 alias: String::new(),
             });
         }
+        let app = |i: usize| {
+            if i < programs.len() {
+                &programs[i]
+            } else {
+                &files[i - programs.len()]
+            }
+        };
         let pin = self.records.pins.get(&q.to_lowercase());
+        let preferred = self.records.preferred(q);
         for hit in &mut self.hits {
-            let id = &self.rows_data[hit.index].id;
+            let id = &app(hit.index).id;
             let count = self.records.counts.get(id).copied().unwrap_or_default();
-            hit.score += usage_bonus(count, self.rows_data[hit.index].source != Source::File);
+            hit.score += usage_bonus(count, app(hit.index).source != Source::File);
+            if preferred == Some(id) {
+                hit.score += 65;
+            }
             if pin == Some(id) {
                 hit.score = 10000
             }
         }
-        self.hits.sort_by_key(|h| -h.score);
+        let rank = |h: &Hit| (-h.score, h.index);
+        let limit = self.cfg.rows * 4;
+        if old.is_none() && self.hits.len() > limit {
+            self.hits.select_nth_unstable_by_key(limit, rank);
+            self.hits.truncate(limit);
+        }
+        self.hits.sort_unstable_by_key(rank);
         self.selected = 0;
         self.top = 0;
         if let Some(id) = old {
-            if let Some(n) = self
-                .hits
-                .iter()
-                .position(|h| self.rows_data[h.index].id == id)
-            {
+            if let Some(n) = self.hits.iter().position(|h| app(h.index).id == id) {
                 if n >= self.cfg.rows * 4 {
                     let hit = self.hits.remove(n);
                     self.hits.insert(self.cfg.rows * 4 - 1, hit)
                 }
                 self.selected = n.min(self.cfg.rows * 4 - 1);
-                self.top = self.selected.saturating_sub(self.cfg.rows - 1);
+                self.top = self.selected.saturating_sub(self.rows() - 1);
             } else {
                 self.error = "目标已变化，请重新输入".into();
                 self.hits.clear()
             }
         }
-        self.hits.truncate(self.cfg.rows * 4)
+        self.hits.truncate(limit);
+        for hit in &mut self.hits {
+            self.rows_data.push(app(hit.index).clone());
+            hit.index = self.rows_data.len() - 1;
+        }
     }
     fn accept(&mut self, seq: u64, result: Result<Vec<String>, i32>) {
         if self.overlay.is_some() || !self.query.current(seq) {
@@ -343,7 +360,9 @@ impl Panel {
         self.search()
     }
     fn rows(&self) -> usize {
-        self.hits.len().clamp(1, self.cfg.rows)
+        self.hits
+            .len()
+            .clamp(1, self.cfg.rows.min(self.work.map_or(usize::MAX, |w| w.2)))
     }
 }
 pub fn clip_update(h: HWND) {
@@ -376,8 +395,42 @@ pub unsafe fn init(h: HWND) {
         }));
     })
 }
+fn capacity(space: i32, dpi: i32) -> usize {
+    ((space * 96 / dpi.max(1) - 96) / 50).max(1) as usize
+}
+pub fn work_area(top: i32, bottom: i32, dpi: i32) {
+    PANEL.with_borrow_mut(|p| {
+        p.work = Some((top, bottom, capacity(bottom - top, dpi)));
+        p.top = p
+            .top
+            .min(p.selected)
+            .max(p.selected.saturating_sub(p.rows() - 1))
+            .min(p.hits.len().saturating_sub(p.rows()));
+    });
+}
+#[test]
+fn compact_screen() {
+    assert_eq!(capacity(600, 192), 4);
+    assert_eq!(capacity(200, 192), 1);
+    let mut p = Panel {
+        work: Some((-600, 0, 2)),
+        ..Default::default()
+    };
+    p.hits = (0..8)
+        .map(|index| Hit {
+            index,
+            score: 0,
+            marks: vec![],
+        })
+        .collect();
+    p.navigate(3);
+    assert_eq!(p.row_at(110), Some(3));
+    assert_eq!(p.row_at(160), None);
+}
 pub unsafe fn height(d: i32) -> i32 {
-    PANEL.with_borrow(|p| (96 + 50 * p.rows() as i32) * d / 96)
+    PANEL.with_borrow(|p| {
+        ((96 + 50 * p.rows() as i32) * d / 96).min(p.work.map_or(i32::MAX, |w| w.1 - w.0))
+    })
 }
 unsafe fn refresh(h: HWND) {
     let mut rect = zeroed();
@@ -387,14 +440,49 @@ unsafe fn refresh(h: HWND) {
         SetWindowPos(
             h,
             null_mut(),
-            0,
-            0,
+            rect.left,
+            PANEL.with_borrow(|p| {
+                p.work
+                    .map_or(rect.top, |w| rect.top.min(w.1 - size).max(w.0))
+            }),
             rect.right - rect.left,
             size,
-            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+            SWP_NOZORDER | SWP_NOACTIVATE,
         );
     }
     InvalidateRect(h, std::ptr::null(), 1);
+}
+fn command_width(query: &str) -> String {
+    let s = query.trim_start();
+    let Some(rest) = s.strip_prefix(['：', ':']) else {
+        return query.into();
+    };
+    let mut out = String::from(":");
+    for (i, c) in rest.char_indices() {
+        if c.is_whitespace() {
+            out.push(' ');
+            out.push_str(&rest[i + c.len_utf8()..]);
+            break;
+        }
+        out.push(if ('！'..='～').contains(&c) {
+            char::from_u32(c as u32 - 0xfee0).unwrap()
+        } else {
+            c
+        });
+    }
+    out
+}
+#[test]
+fn ime_commands() {
+    for (a, b) in [
+        ("：", ":"),
+        (" ：ｔｅｘｔ　b64 中文：Ａ📁", ":text b64 中文：Ａ📁"),
+        ("报告：测试", "报告：测试"),
+        (":plug echo Ａ：", ":plug echo Ａ："),
+        ("：设置", ":设置"),
+    ] {
+        assert_eq!(command_width(a), b);
+    }
 }
 pub unsafe fn changed(h: HWND) {
     let mut s = [0u16; 1025];
@@ -407,8 +495,8 @@ pub unsafe fn changed(h: HWND) {
         p.offline = false;
         let mut query = String::from_utf16_lossy(&s[..n as usize]);
         // Never rewrite filenames, arguments, clipboard text or overlay filters.
-        if p.overlay.is_none() && query.trim_start().starts_with('：') {
-            query = query.replacen('：', ":", 1);
+        if p.overlay.is_none() && query.trim_start().starts_with(['：', ':']) {
+            query = command_width(&query);
         }
         if p.overlay.is_none() {
             if let Some(path) =
@@ -804,7 +892,7 @@ pub unsafe fn paint(h: HWND, dc: HDC) {
             );
             return;
         }
-        for (i, hit) in p.hits.iter().enumerate().skip(p.top).take(p.cfg.rows) {
+        for (i, hit) in p.hits.iter().enumerate().skip(p.top).take(p.rows()) {
             let y = 60 + 50 * (i - p.top) as i32;
             if i == p.selected {
                 SetDCBrushColor(dc, colors.selection);
@@ -927,7 +1015,7 @@ impl Panel {
         self.top = self
             .top
             .min(self.selected)
-            .max(self.selected.saturating_sub(self.cfg.rows - 1));
+            .max(self.selected.saturating_sub(self.rows() - 1));
     }
     fn action(&self, n: usize) -> Option<Action> {
         if !self.error.is_empty() {
@@ -1154,7 +1242,7 @@ impl Panel {
             return None;
         }
         let row = (y as usize - 60) / 50;
-        (row < self.cfg.rows && self.top + row < self.hits.len()).then_some(self.top + row)
+        (row < self.rows() && self.top + row < self.hits.len()).then_some(self.top + row)
     }
     fn wheel(&mut self, delta: i32) -> bool {
         self.wheel_delta += delta;
@@ -1164,14 +1252,14 @@ impl Panel {
             return false;
         }
         let old = (self.selected, self.top);
-        if self.hits.len() <= self.cfg.rows {
+        if self.hits.len() <= self.rows() {
             self.navigate(-steps as isize)
         } else {
             let offset = self.selected.saturating_sub(self.top);
             self.top = self
                 .top
                 .saturating_add_signed(-steps as isize)
-                .min(self.hits.len() - self.cfg.rows);
+                .min(self.hits.len() - self.rows());
             self.selected = self.top + offset;
             self.locked = true;
         }
@@ -1360,8 +1448,8 @@ pub unsafe fn key(h: HWND, key: u16, alt: bool) -> bool {
             let delta = match key {
                 VK_UP => -1,
                 VK_TAB if GetKeyState(VK_SHIFT as i32) < 0 => -1,
-                VK_NEXT => config().0.rows as isize,
-                VK_PRIOR => -(config().0.rows as isize),
+                VK_NEXT => PANEL.with_borrow(|p| p.rows() as isize),
+                VK_PRIOR => -(PANEL.with_borrow(|p| p.rows() as isize)),
                 _ => 1,
             };
             PANEL.with_borrow_mut(|p| p.navigate(delta));
@@ -1554,7 +1642,7 @@ pub unsafe fn back(h: HWND) -> bool {
                 .position(|hit| p.rows_data[hit.index].id == o.selected || matches!(p.tools.get(hit.index),Some(Action::Open(app)) if app.id==o.selected))
             {
                 p.selected = n;
-                p.top = n.saturating_sub(p.cfg.rows - 1);
+                p.top = n.saturating_sub(p.rows() - 1);
                 p.locked = true
             }
         });
@@ -1900,7 +1988,11 @@ fn mixed_ranking() {
     p.search();
     let first = p.hits[0].score;
     assert_eq!(p.rows_data[p.hits[0].index].id, "other1");
-    assert_eq!(first - p.hits[1].score, 35);
+    assert_eq!(first - p.hits[1].score, 35 + 65);
+    p.records.toggle();
+    p.search();
+    assert_eq!(p.hits[0].score - p.hits[1].score, 35);
+    p.records.toggle();
     p.records.pin("Profile 1", "param1");
     p.search();
     assert_eq!(p.rows_data[p.hits[0].index].id, "param1");
@@ -1998,6 +2090,9 @@ fn history_and_pin() {
     }
 }
 
+pub fn appearance<T>(get: impl FnOnce(&crate::config::Config) -> T) -> T {
+    PANEL.with_borrow(|p| get(&p.cfg))
+}
 pub fn config() -> (crate::config::Config, bool) {
     PANEL.with_borrow(|p| (p.cfg.clone(), !p.records.disabled))
 }
@@ -2061,4 +2156,28 @@ pub mod bench {
             assert!(matches!(p.action(0),Some(Action::Open(a)) if a.name==p.query.raw));
         })
     }
+}
+
+#[test]
+fn broad_query_retains_pins_and_bounds_copies() {
+    let mut p = Panel {
+        idx: Index::new(
+            (0..5000)
+                .map(|i| App {
+                    name: format!("Sample App {i}"),
+                    id: i.to_string(),
+                    source: Source::Menu,
+                    alias: String::new(),
+                })
+                .collect(),
+            false,
+        ),
+        ..Default::default()
+    };
+    p.query.update("sam", &[]);
+    p.records.pin("sam", "4999");
+    p.search();
+    assert_eq!(p.rows_data.len(), 4 * p.cfg.rows);
+    assert_eq!(p.rows_data[p.hits[0].index].id, "4999");
+    assert_eq!(p.rows_data[p.hits[1].index].id, "0");
 }

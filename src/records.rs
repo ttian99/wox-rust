@@ -7,6 +7,7 @@ use std::{
 #[derive(Default)]
 pub struct Records {
     pub launches: Vec<(String, String)>,
+    choices: HashMap<String, String>,
     pub recent: Vec<String>,
     pub counts: HashMap<String, i32>,
     pub favorites: std::collections::BTreeMap<String, String>,
@@ -26,6 +27,7 @@ fn migrate(db: &Connection) -> Result<()> {
         "PRAGMA busy_timeout=2000; BEGIN;
 CREATE TABLE IF NOT EXISTS launches(n INTEGER PRIMARY KEY,id TEXT UNIQUE,name TEXT);
 CREATE TABLE IF NOT EXISTS history(n INTEGER PRIMARY KEY,q TEXT UNIQUE);
+CREATE TABLE IF NOT EXISTS choices(q TEXT PRIMARY KEY,id TEXT);
 CREATE TABLE IF NOT EXISTS counts(id TEXT PRIMARY KEY,n INTEGER);
 CREATE TABLE IF NOT EXISTS favorites(id TEXT PRIMARY KEY,name TEXT);
 CREATE TABLE IF NOT EXISTS pins(q TEXT PRIMARY KEY,id TEXT);
@@ -43,8 +45,13 @@ fn apply(db: &mut Connection, c: Change) -> Result<()> {
             )?;
             t.execute("DELETE FROM launches WHERE n NOT IN (SELECT n FROM launches ORDER BY n DESC LIMIT 20)",[])?;
             if !q.is_empty() {
-                t.execute("INSERT OR REPLACE INTO history(q) VALUES(?)", [q])?;
+                t.execute("INSERT OR REPLACE INTO history(q) VALUES(?)", [&q])?;
+                t.execute("INSERT OR REPLACE INTO choices VALUES(?,?)", params![q, id])?;
                 t.execute("DELETE FROM history WHERE n NOT IN (SELECT n FROM history ORDER BY n DESC LIMIT 200)",[])?;
+                t.execute(
+                    "DELETE FROM choices WHERE q NOT IN (SELECT q FROM history)",
+                    [],
+                )?;
             }
             t.execute(
                 "INSERT INTO counts VALUES(?,1) ON CONFLICT(id) DO UPDATE SET n=n+1",
@@ -72,9 +79,9 @@ fn apply(db: &mut Connection, c: Change) -> Result<()> {
                 [v],
             )?;
         }
-        Change::Clear => {
-            t.execute_batch("DELETE FROM history;DELETE FROM counts;DELETE FROM launches;")?
-        }
+        Change::Clear => t.execute_batch(
+            "DELETE FROM history;DELETE FROM choices;DELETE FROM counts;DELETE FROM launches;",
+        )?,
     }
     t.commit()
 }
@@ -96,6 +103,10 @@ impl Records {
         let recent = db
             .prepare("SELECT q FROM history ORDER BY n DESC LIMIT 200")?
             .query_map([], |r| r.get(0))?
+            .collect::<Result<_>>()?;
+        let choices = db
+            .prepare("SELECT q,id FROM choices")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<Result<_>>()?;
         let counts = db
             .prepare("SELECT id,n FROM counts")?
@@ -126,6 +137,7 @@ impl Records {
         Ok(Self {
             launches,
             recent,
+            choices,
             counts,
             favorites,
             pins,
@@ -154,10 +166,20 @@ impl Records {
         if !q.is_empty() {
             self.recent.retain(|x| *x != q);
             self.recent.insert(0, q.clone());
-            self.recent.truncate(200);
+            self.choices.insert(q.clone(), id.into());
+            if self.recent.len() > 200 {
+                self.choices.remove(&self.recent.pop().unwrap());
+            }
         }
         *self.counts.entry(id.into()).or_default() += 1;
         self.send(Change::Use(q, id.into(), name.into()))
+    }
+    pub fn preferred(&self, q: &str) -> Option<&String> {
+        if self.disabled {
+            None
+        } else {
+            self.choices.get(q.trim())
+        }
     }
     pub fn toggle(&mut self) {
         self.disabled = !self.disabled;
@@ -166,6 +188,7 @@ impl Records {
     pub fn clear(&mut self) {
         self.launches.clear();
         self.recent.clear();
+        self.choices.clear();
         self.counts.clear();
         self.send(Change::Clear)
     }
@@ -218,6 +241,11 @@ fn restart() {
         assert_eq!(r.launches[0].0, "id");
         assert!(r.disabled);
         assert_eq!(r.recent, ["ok"]);
+        assert!(r.preferred("ok").is_none());
+        r.toggle();
+        assert_eq!(r.preferred("ok").unwrap(), "id");
+        r.record("ok", "second");
+        assert_eq!(r.preferred(" ok ").unwrap(), "second");
         assert_eq!(r.counts["id"], 1);
         assert_eq!(r.pins["ok"], "id");
         r.clear();
@@ -226,7 +254,7 @@ fn restart() {
     {
         let r = load();
         assert_eq!(r.favorites["id"], "测试");
-        assert!(r.launches.is_empty());
+        assert!(r.launches.is_empty() && r.choices.is_empty());
         assert!(r.recent.is_empty() && r.counts.is_empty() && r.pins.is_empty())
     }
     std::fs::remove_file(path).unwrap()
