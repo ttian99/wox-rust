@@ -30,3 +30,7 @@ fn main() {
     };
     std::process::exit(code)
 }
+mod catalog;
+mod panel;
+mod search;
+mod worker;

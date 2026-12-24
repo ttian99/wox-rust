@@ -1,0 +1,176 @@
+use crate::core::{App, Source};
+use std::{
+    collections::HashMap,
+    fs,
+    path::PathBuf,
+    sync::mpsc::{self, Receiver, SyncSender},
+};
+use windows_sys::Win32::{
+    System::Com::*,
+    UI::{Shell::*, WindowsAndMessaging::*},
+};
+pub fn home() -> PathBuf {
+    PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap()).join("WoxRust")
+}
+fn encode(items: &[App]) -> String {
+    let mut body = String::new();
+    for a in items {
+        body.push_str(&format!(
+            "{:?}\t{}\t{}\t{}\n",
+            a.source, a.name, a.id, a.alias
+        ))
+    }
+    format!("M1:{}\n{body}", items.len())
+}
+fn decode(raw: &str) -> Option<Vec<App>> {
+    let mut lines = raw.lines();
+    let count = lines.next()?.strip_prefix("M1:")?.parse::<usize>().ok()?;
+    let mut items = vec![];
+    for line in lines {
+        let mut fields = line.split('\t');
+        let source = match fields.next()? {
+            "Menu" => Source::Menu,
+            "Registry" => Source::Registry,
+            "Packaged" => Source::Packaged,
+            _ => return None,
+        };
+        let name = fields.next()?.to_owned();
+        let id = fields.next()?.to_owned();
+        let alias = fields.next()?.to_owned();
+        if fields.next().is_some() || id.contains('\0') || name.is_empty() {
+            return None;
+        }
+        items.push(App {
+            name,
+            id,
+            source,
+            alias,
+        })
+    }
+    (count > 0 && items.len() == count).then_some(items)
+}
+pub enum Event {
+    Snapshot(Vec<App>),
+    Done(bool),
+    Icon(String, Icon),
+}
+pub struct Icon(pub usize);
+impl Drop for Icon {
+    fn drop(&mut self) {
+        if self.0 != 0 {
+            unsafe {
+                DestroyIcon(self.0 as _);
+            }
+        }
+    }
+}
+fn load_icon(id: &str) -> Icon {
+    let path: Vec<u16> = id.encode_utf16().chain([0]).collect();
+    unsafe {
+        let mut info: SHFILEINFOW = std::mem::zeroed();
+        let pidl = ILCreateFromPathW(path.as_ptr());
+        if !pidl.is_null() {
+            SHGetFileInfoW(
+                pidl.cast(),
+                0,
+                &mut info,
+                std::mem::size_of_val(&info) as _,
+                SHGFI_ICON | SHGFI_PIDL,
+            );
+            CoTaskMemFree(pidl.cast());
+        }
+        Icon(info.hIcon as _)
+    }
+}
+pub struct Worker {
+    pub rx: Receiver<Event>,
+    refresh: SyncSender<()>,
+    icons: SyncSender<String>,
+    cache: HashMap<String, Option<Icon>>,
+}
+impl Worker {
+    pub fn start(wake: impl Fn() + Send + Clone + 'static) -> Self {
+        let (tx, rx) = mpsc::channel();
+        let (refresh, requests) = mpsc::sync_channel(1);
+        let (icons, jobs) = mpsc::sync_channel::<String>(12);
+        let send = tx.clone();
+        let notify = wake.clone();
+        std::thread::spawn(move || {
+            unsafe {
+                CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as _);
+            }
+            for id in jobs {
+                let icon = load_icon(&id);
+                if send.send(Event::Icon(id, icon)).is_err() {
+                    break;
+                }
+                notify()
+            }
+            unsafe { CoUninitialize() }
+        });
+        std::thread::spawn(move || {
+            let dir = home();
+            let _ = fs::create_dir_all(&dir);
+            let file = dir.join("apps.v1");
+            if let Some(items) = fs::read_to_string(&file).ok().and_then(|x| decode(&x)) {
+                let _ = tx.send(Event::Snapshot(items));
+                wake()
+            }
+            loop {
+                let items = crate::catalog::scan().ok().filter(|a| !a.is_empty());
+                let ok = items.is_some();
+                if let Some(items) = items {
+                    let tmp = dir.join("apps.tmp");
+                    if fs::write(&tmp, encode(&items)).is_ok() {
+                        let _ = fs::rename(tmp, &file);
+                    }
+                    let _ = tx.send(Event::Snapshot(items));
+                }
+                let _ = tx.send(Event::Done(ok));
+                wake();
+                if requests.recv().is_err() {
+                    break;
+                }
+            }
+        });
+        Self {
+            rx,
+            refresh,
+            icons,
+            cache: HashMap::new(),
+        }
+    }
+    pub fn rebuild(&self) {
+        let _ = self.refresh.try_send(());
+    }
+    pub fn insert(&mut self, id: String, i: Icon) {
+        if self.cache.contains_key(&id) {
+            self.cache.insert(id, Some(i));
+        }
+    }
+    pub fn icon(&mut self, id: &str) -> usize {
+        if let Some(i) = self.cache.get(id) {
+            return i.as_ref().map_or(0, |i| i.0);
+        }
+        if self.cache.len() >= 96 {
+            self.cache.clear()
+        }
+        if self.icons.try_send(id.to_owned()).is_ok() {
+            self.cache.insert(id.to_owned(), None);
+        }
+        0
+    }
+}
+#[test]
+fn cache_validation() {
+    let a = [App {
+        name: "微信".into(),
+        id: "x".into(),
+        alias: String::new(),
+        source: Source::Menu,
+    }];
+    let s = encode(&a);
+    assert_eq!(decode(&s).unwrap(), a);
+    assert!(decode("M1:3\n").is_none());
+    assert!(decode("broken").is_none())
+}

@@ -1,4 +1,4 @@
-param([string]$Label='M0',[string]$Features='')
+param([string]$Label='M1',[string]$Features='standard')
 $ErrorActionPreference='Stop'
 Set-Location "$PSScriptRoot/.."
 if ($Label -notmatch '^[a-zA-Z0-9-]+$'){throw 'Invalid label'}
@@ -12,5 +12,3 @@ $items=Get-ChildItem $dir -File
 $items | Select-Object Name,Length | Export-Csv "$dir.csv"
 Compress-Archive -Path "$dir/*" -DestinationPath "$dir.zip" -Force
 [pscustomobject]@{Label=$Label;Bytes=($items|Measure-Object Length -Sum).Sum;Zip=(Get-Item "$dir.zip").Length}
-
-

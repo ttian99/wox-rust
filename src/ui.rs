@@ -30,7 +30,7 @@ unsafe fn show(h: HWND) {
     let (mut x, mut y) = (96, 96);
     GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y);
     let width = (crate::core::WIDTH * x as i32 / 96).min(r.right - r.left);
-    let height = 110 * y as i32 / 96;
+    let height = crate::panel::height(y as i32);
     SetWindowPos(
         h,
         HWND_TOPMOST,
@@ -64,6 +64,9 @@ unsafe fn tray(h: HWND, action: u32) -> bool {
 }
 unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
     match m {
+        WM_LBUTTONUP => crate::panel::click(h, b),
+        crate::panel::READY => crate::panel::ready(h),
+        WM_COMMAND if a >> 16 == 0x300 => crate::panel::changed(h),
         WM_HOTKEY => {
             if IsWindowVisible(h) != 0 {
                 ShowWindow(h, SW_HIDE);
@@ -117,13 +120,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
         WM_PAINT => {
             let mut ps: PAINTSTRUCT = zeroed();
             let dc = BeginPaint(h, &mut ps);
-            let d = GetDpiForWindow(h) as i32;
-            SetTextColor(dc, 0xd8d8d8);
-            SetBkMode(dc, TRANSPARENT as _);
-            let text: Vec<u16> = "Wox Rust   /   M0       Input preview only       Esc  Hide"
-                .encode_utf16()
-                .collect();
-            TextOutW(dc, 14 * d / 96, 72 * d / 96, text.as_ptr(), text.len() as _);
+            crate::panel::paint(h, dc);
             EndPaint(h, &ps);
         }
         TRAY if b as u32 == WM_LBUTTONUP => show(h),
@@ -173,6 +170,7 @@ unsafe fn composing(edit: HWND) -> bool {
 }
 pub fn run() {
     unsafe {
+        windows_sys::Win32::System::Com::CoInitializeEx(null(), 2);
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let mutex =
             windows_sys::Win32::System::Threading::CreateMutexW(null(), 0, w!("Local\\WoxRust.M0"));
@@ -221,6 +219,8 @@ pub fn run() {
             null(),
         );
         assert!(!edit.is_null());
+        SendMessageW(edit, 0xc5, 1024, 0);
+        crate::panel::init(h);
         if !tray(h, NIM_ADD) {
             DestroyWindow(h);
             std::process::exit(4)
@@ -247,6 +247,13 @@ pub fn run() {
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
             if msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE as usize && !composing(edit) {
                 ShowWindow(h, SW_HIDE);
+                continue;
+            }
+            if msg.hwnd == edit
+                && matches!(msg.message, WM_SYSKEYDOWN | WM_KEYDOWN)
+                && !composing(edit)
+                && crate::panel::key(h, msg.wParam as u16, msg.message == WM_SYSKEYDOWN)
+            {
                 continue;
             }
             TranslateMessage(&msg);
