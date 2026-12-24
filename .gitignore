@@ -1,0 +1,12 @@
+/target/
+.vs/
+.idea/
+*.user
+*.pdb
+*.log
+*.sqlite*
+*.db
+.env
+.env.*
+Thumbs.db
+.DS_Store
