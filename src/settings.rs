@@ -74,11 +74,12 @@ unsafe fn preview(h: HWND) {
     };
     SetDlgItemTextW(h, 60, wide(&msg).as_ptr());
 }
-const PAGES: [&[i32]; 4] = [
+const PAGES: [&[i32]; 5] = [
     &[10, 11, 12, 20, 21, 22, 23, 3, 70, 71, 72, 73],
     &[24, 25, 26, 27, 28, 29, 74],
     &[31, 32, 33, 34, 75, 76, 77, 78],
     &[30, 4, 79, 80],
+    &[35, 81, 36, 37, 38, 82, 83, 84, 85],
 ];
 unsafe fn page(h: HWND, id: usize) {
     for (i, controls) in PAGES.iter().enumerate() {
@@ -119,6 +120,10 @@ unsafe fn browse(h: HWND) -> Result<(), String> {
 unsafe fn read(h: HWND) -> Result<Config, String> {
     let c = Config {
         version: 1,
+        width: text(h, 36).parse().unwrap_or(0),
+        font: text(h, 37).parse().unwrap_or(0),
+        opacity: text(h, 38).parse().unwrap_or(0),
+        theme: SendDlgItemMessageW(h, 35, CB_GETCURSEL, 0, 0) as u8,
         index: crate::catalog::Rules {
             folders: lines(&text(h, 31)),
             depth: text(h, 32).trim().parse().unwrap_or(255),
@@ -181,7 +186,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
     match m {
         WM_COMMAND => {
             let result = match a & 65535 {
-                40..=43 => {
+                40..=44 => {
                     page(h, a & 65535);
                     Ok(())
                 }
@@ -195,7 +200,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
                 }
                 _ => Ok(()),
             };
-            if (3..=34).contains(&(a & 65535)) {
+            if (3..=38).contains(&(a & 65535)) {
                 preview(h)
             }
             if let Err(e) = result {
@@ -316,7 +321,8 @@ pub unsafe fn show(owner: HWND) {
         label("常规", "General"),
         label("搜索来源", "Sources"),
         label("程序目录", "App folders"),
-        label("网页模板", "Web shortcuts"),
+        label("网页模板", "Web"),
+        label("外观", "Appearance"),
     ]
     .iter()
     .enumerate()
@@ -325,9 +331,9 @@ pub unsafe fn show(owner: HWND) {
             40 + i as i32,
             "BUTTON",
             title,
-            20 + i as i32 * 145,
+            20 + i as i32 * 116,
             18,
-            145,
+            116,
             36,
             (BS_PUSHLIKE | BS_CHECKBOX) as u32,
         );
@@ -541,6 +547,62 @@ pub unsafe fn show(owner: HWND) {
     add(60, "STATIC", "", 24, 420, 570, 44, 0);
     add(1, "BUTTON", label("保存", "Save"), 382, 466, 100, 34, 1);
     add(2, "BUTTON", label("取消", "Cancel"), 496, 466, 100, 34, 0);
+    caption(
+        81,
+        label("搜索窗口主题", "Search window theme"),
+        24,
+        82,
+        270,
+    );
+    let theme = add(35, "COMBOBOX", "", 312, 78, 270, 160, 3 | WS_VSCROLL);
+    for choice in [
+        label("跟随系统", "System"),
+        label("浅色", "Light"),
+        label("深色", "Dark"),
+    ] {
+        SendMessageW(theme, CB_ADDSTRING, 0, wide(choice).as_ptr() as _);
+    }
+    SendMessageW(theme, CB_SETCURSEL, c.theme as _, 0);
+    for (id, title, value) in [
+        (
+            36,
+            label("窗口宽度（480–1200）", "Width (480–1200)"),
+            c.width,
+        ),
+        (
+            37,
+            label("结果字号（14–19）", "Result font (14–19)"),
+            c.font,
+        ),
+        (
+            38,
+            label("不透明度（70–100%）", "Opacity (70–100%)"),
+            c.opacity as i32,
+        ),
+    ] {
+        let y = 140 + (id - 36) * 60;
+        caption(id + 46, title, 24, y, 280);
+        add(
+            id,
+            "EDIT",
+            &value.to_string(),
+            312,
+            y - 4,
+            130,
+            30,
+            WS_BORDER | 8192,
+        );
+    }
+    caption(
+        85,
+        label(
+            "默认宽度 800，字号 17，不透明度 100%。保存后再次唤起生效。",
+            "Defaults 800 / 17 / 100%. Save and reopen to apply.",
+        ),
+        24,
+        340,
+        574,
+    );
     page(h, 40);
     preview(h);
     if cfg!(test) && owner.is_null() {
@@ -586,7 +648,7 @@ fn preferences_roundtrip() {
         let original = panel::config().0;
         assert_eq!(read(h).unwrap(), original);
         let summary = text(h, 60);
-        for i in [41, 43, 40, 42] {
+        for i in [41, 43, 44, 40, 42] {
             SendMessageW(h, WM_COMMAND, i, 0);
             for (j, ids) in PAGES.iter().enumerate() {
                 for id in *ids {
@@ -599,6 +661,17 @@ fn preferences_roundtrip() {
                 }
             }
         }
+        SetDlgItemTextW(h, 36, w!("479"));
+        assert!(read(h).is_err());
+        SetDlgItemTextW(h, 36, w!("960"));
+        SetDlgItemTextW(h, 37, w!("19"));
+        SetDlgItemTextW(h, 38, w!("80"));
+        SendDlgItemMessageW(h, 35, CB_SETCURSEL, 2, 0);
+        let cfg = read(h).unwrap();
+        assert_eq!(
+            (cfg.width, cfg.font, cfg.opacity, cfg.theme),
+            (960, 19, 80, 2)
+        );
         // EM_REPLACESEL sends EN_CHANGE like user input in a multiline edit.
         SendDlgItemMessageW(h, 31, 0xc2, 1, w!("C:\\Tools\r\nD:\\软件") as _);
         assert_ne!(text(h, 60), summary);

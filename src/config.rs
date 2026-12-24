@@ -4,6 +4,10 @@ use std::collections::BTreeMap;
 pub struct Config {
     pub version: u32,
     pub hotkey: String,
+    pub theme: u8,
+    pub width: i32,
+    pub font: i32,
+    pub opacity: u8,
     pub english: bool,
     pub startup: bool,
     pub rows: usize,
@@ -23,6 +27,10 @@ impl Default for Config {
         Self {
             version: 1,
             hotkey: "Ctrl+Alt+Space".into(),
+            theme: 0,
+            width: crate::core::WIDTH,
+            font: 17,
+            opacity: 100,
             english: false,
             startup: false,
             rows: 6,
@@ -104,6 +112,15 @@ pub fn hotkey(key: &str) -> Option<(u32, u32)> {
 }
 impl Config {
     pub fn validate(&self) -> Result<(), String> {
+        if !(480..=1200).contains(&self.width)
+            || !(14..=19).contains(&self.font)
+            || !(70..=100).contains(&self.opacity)
+        {
+            return Err("请检查外观数值范围 / Check appearance limits".into());
+        }
+        if self.theme > 2 {
+            return Err("无效主题 / Invalid theme".into());
+        }
         if self.index.depth > 8
             || self
                 .index

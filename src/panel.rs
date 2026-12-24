@@ -94,6 +94,7 @@ impl Panel {
                 .unwrap_or_default()
                 .to_string_lossy()
                 .into_owned();
+            let marks = file_marks(&name, q);
             let score = if name.eq_ignore_ascii_case(q) {
                 850
             } else {
@@ -101,7 +102,7 @@ impl Panel {
             } - n as i32;
             self.hits.push(Hit {
                 index: self.rows_data.len(),
-                marks: vec![],
+                marks,
                 score,
             });
             self.rows_data.push(App {
@@ -114,14 +115,8 @@ impl Panel {
         let pin = self.records.pins.get(&q.to_lowercase());
         for hit in &mut self.hits {
             let id = &self.rows_data[hit.index].id;
-            hit.score += self
-                .records
-                .counts
-                .get(id)
-                .copied()
-                .unwrap_or_default()
-                .clamp(0, 6)
-                * 5;
+            let count = self.records.counts.get(id).copied().unwrap_or_default();
+            hit.score += usage_bonus(count, self.rows_data[hit.index].source != Source::File);
             if pin == Some(id) {
                 hit.score = 10000
             }
@@ -246,6 +241,47 @@ pub unsafe fn ready(h: HWND) {
     });
     refresh(h)
 }
+// Preserve the original file cap. Give frequent programs diminishing returns.
+fn usage_bonus(count: i32, program: bool) -> i32 {
+    let n = count.max(0);
+    if !program {
+        return n.min(6) * 5;
+    }
+    n.min(5) * 5 + (n - 5).clamp(0, 15) * 2 + (n - 20).clamp(0, 100) / 5
+}
+#[test]
+fn bounded_usage() {
+    assert_eq!(usage_bonus(0, true), 0);
+    assert!(usage_bonus(40, true) > usage_bonus(10, true));
+    assert_eq!(usage_bonus(i32::MAX, true), 75);
+    assert_eq!(usage_bonus(100, false), 30);
+}
+fn file_marks(name: &str, q: &str) -> Vec<usize> {
+    let mut marks = vec![];
+    let lower = name.to_lowercase();
+    let map: Vec<_> = name
+        .chars()
+        .enumerate()
+        .flat_map(|(i, c)| c.to_lowercase().map(move |_| i))
+        .collect();
+    for word in q.split_whitespace() {
+        let needle = word.to_lowercase();
+        for (at, _) in lower.match_indices(&needle) {
+            let i = lower[..at].chars().count();
+            marks.extend_from_slice(&map[i..i + needle.chars().count()]);
+        }
+    }
+    marks.sort_unstable();
+    marks.dedup();
+    marks
+}
+#[test]
+fn file_highlight() {
+    assert_eq!(
+        file_marks("📚计划ABCabc.pdf", "计划 Ab"),
+        [1, 2, 3, 4, 6, 7]
+    );
+}
 unsafe fn line(dc: HDC, rect: RECT, size: i32, color: u32, s: &str, marks: &[usize]) {
     let font = CreateFontW(
         -size,
@@ -274,22 +310,46 @@ unsafe fn line(dc: HDC, rect: RECT, size: i32, color: u32, s: &str, marks: &[usi
         &mut r,
         DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
     );
-    SetTextColor(dc, 0x99dbff);
-    for &i in marks {
-        let start = s.chars().take(i).map(char::len_utf16).sum::<usize>();
-        if let Some(c) = s.chars().nth(i) {
-            let mut sz = zeroed();
-            GetTextExtentPoint32W(dc, text.as_ptr(), start as _, &mut sz);
-            if rect.left + sz.cx + size * 2 < rect.right {
-                TextOutW(
-                    dc,
-                    rect.left + sz.cx,
-                    rect.top,
-                    text[start..].as_ptr(),
-                    c.len_utf16() as _,
-                );
-            }
+    SetTextColor(dc, crate::ui::colors().accent);
+    let mut marked = marks.iter().copied().peekable();
+    let mut start = 0;
+    for (i, c) in s.chars().enumerate() {
+        if marked.peek().is_none() {
+            break;
         }
+        let end = start + c.len_utf16();
+        if marked.peek() == Some(&i) {
+            marked.next();
+            let mut before = zeroed();
+            let mut after = zeroed();
+            GetTextExtentPoint32W(dc, text.as_ptr(), start as _, &mut before);
+            GetTextExtentPoint32W(dc, text.as_ptr(), end as _, &mut after);
+            if rect.left + after.cx + size > rect.right {
+                break;
+            }
+            let left = rect.left + before.cx;
+            TextOutW(
+                dc,
+                left,
+                rect.top,
+                text[start..].as_ptr(),
+                c.len_utf16() as _,
+            );
+            let brush = CreateSolidBrush(GetTextColor(dc));
+            let bottom = (rect.top + after.cy).min(rect.bottom);
+            FillRect(
+                dc,
+                &RECT {
+                    left,
+                    top: bottom - (size / 12).max(1),
+                    right: rect.left + after.cx,
+                    bottom,
+                },
+                brush,
+            );
+            DeleteObject(brush);
+        }
+        start = end;
     }
     SelectObject(dc, old);
     DeleteObject(font);
@@ -321,14 +381,18 @@ if p.overlay.is_some(){"No entries · Esc to return".into()}else if !p.query.raw
                     if p.pinyin { "已开" } else { "已关" },if p.records.disabled{"已关"}else{"已开"}
                 )
             };
-            line(dc, box_at(16, 75, 110), 14, 0xd8d8d8, &note, &[]);
+            line(dc, box_at(20, 75, 110), scale(14), crate::ui::colors().muted, &note, &[]);
             return;
         }
         for (i, hit) in p.hits.iter().enumerate().skip(p.top).take(p.cfg.rows) {
             let y = 60 + 50 * (i - p.top) as i32;
             if i == p.selected {
-                let brush = CreateSolidBrush(0x80614f);
-                FillRect(dc, &box_at(8, y, y + 50), brush);
+                let brush = CreateSolidBrush(crate::ui::colors().selection);
+                let old = SelectObject(dc, brush);
+                let pen = SelectObject(dc, GetStockObject(NULL_PEN));
+                RoundRect(dc, scale(9), scale(y), rc.right-scale(9), scale(y+49), scale(14), scale(14));
+                SelectObject(dc, pen);
+                SelectObject(dc, old);
                 DeleteObject(brush);
             }
             let app = &p.rows_data[hit.index];
@@ -340,7 +404,7 @@ if p.overlay.is_some(){"No entries · Esc to return".into()}else if !p.query.raw
             };
             DrawIconEx(
                 dc,
-                scale(17),
+                scale(20),
                 scale(y + 9),
                 handle,
                 scale(32),
@@ -351,13 +415,13 @@ if p.overlay.is_some(){"No entries · Esc to return".into()}else if !p.query.raw
             );
             line(
                 dc,
-                box_at(62, y + 2, y + 27),
-                18,
-                0xf8ffff,
+                box_at(66, y + 2, y + 27),
+                scale(p.cfg.font),
+                crate::ui::colors().text,
                 &app.name,
                 &hit.marks,
             );
-            line(dc, box_at(62, y + 27, y + 49), 13, 0xd4d9d9, &app.id, &[]);
+            line(dc, box_at(66, y + 27, y + 49), scale((p.cfg.font-4).max(12)), crate::ui::colors().muted, &app.id, &[]);
         }
     });
 }
@@ -958,7 +1022,7 @@ fn mixed_ranking() {
     p.search();
     let first = p.hits[0].score;
     assert_eq!(p.rows_data[p.hits[0].index].id, "other1");
-    assert_eq!(first - p.hits[1].score, 30);
+    assert_eq!(first - p.hits[1].score, 35);
     p.records.pin("Profile 1", "param1");
     p.search();
     assert_eq!(p.rows_data[p.hits[0].index].id, "param1");

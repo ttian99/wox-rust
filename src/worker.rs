@@ -72,14 +72,28 @@ fn load_icon(id: &str) -> Icon {
         let mut info: SHFILEINFOW = std::mem::zeroed();
         let pidl = ILCreateFromPathW(path.as_ptr());
         if !pidl.is_null() {
-            SHGetFileInfoW(
+            let found = SHGetFileInfoW(
                 pidl.cast(),
                 0,
                 &mut info,
                 std::mem::size_of_val(&info) as _,
-                SHGFI_ICON | SHGFI_PIDL,
+                SHGFI_ICON | SHGFI_PIDL | SHGFI_SYSICONINDEX,
             );
             CoTaskMemFree(pidl.cast());
+            if found != 0 {
+                use windows::Win32::UI::{
+                    Controls::{IImageList, ILD_TRANSPARENT},
+                    Shell::{SHGetImageList, SHIL_EXTRALARGE},
+                };
+                if let Ok(icon) = SHGetImageList::<IImageList>(SHIL_EXTRALARGE as _)
+                    .and_then(|list| list.GetIcon(info.iIcon, ILD_TRANSPARENT.0))
+                {
+                    if !info.hIcon.is_null() {
+                        DestroyIcon(info.hIcon);
+                    }
+                    return Icon(icon.0 as _);
+                }
+            }
         }
         Icon(info.hIcon as _)
     }
@@ -89,6 +103,7 @@ pub struct Worker {
     pub rx: Receiver<Event>,
     refresh: SyncSender<()>,
     icons: SyncSender<String>,
+    order: std::collections::VecDeque<String>,
     cache: HashMap<String, Option<Icon>>,
 }
 impl Worker {
@@ -181,6 +196,7 @@ impl Worker {
             rx,
             refresh,
             icons,
+            order: Default::default(),
             cache: HashMap::new(),
         }
     }
@@ -194,12 +210,20 @@ impl Worker {
     }
     pub fn icon(&mut self, id: &str) -> usize {
         if let Some(i) = self.cache.get(id) {
+            if let Some(pos) = self.order.iter().position(|x| x == id) {
+                let key = self.order.remove(pos).unwrap();
+                self.order.push_back(key);
+            }
             return i.as_ref().map_or(0, |i| i.0);
         }
-        if self.cache.len() >= 96 {
-            self.cache.clear()
-        }
+
         if self.icons.try_send(id.to_owned()).is_ok() {
+            if self.cache.len() >= 96 {
+                if let Some(old) = self.order.pop_front() {
+                    self.cache.remove(&old);
+                }
+            }
+            self.order.push_back(id.to_owned());
             self.cache.insert(id.to_owned(), None);
         }
         0

@@ -19,7 +19,56 @@ use windows_sys::{
 };
 const TRAY: u32 = WM_APP + 1;
 const EDIT: i32 = 100;
+#[derive(Clone, Copy)]
+pub struct Colors {
+    pub bg: u32,
+    pub text: u32,
+    pub muted: u32,
+    pub selection: u32,
+    pub accent: u32,
+}
+const DARK: Colors = Colors {
+    bg: 0x282320,
+    text: 0xfffaf8,
+    muted: 0xdacdc4,
+    selection: 0x59412f,
+    accent: 0x82ddff,
+};
+const LIGHT: Colors = Colors {
+    bg: 0xfffcfa,
+    text: 0x30241a,
+    muted: 0x695342,
+    selection: 0xffebd9,
+    accent: 0xa04c00,
+};
+thread_local! {static COLORS:std::cell::Cell<Colors>=const{std::cell::Cell::new(DARK)};}
+pub fn colors() -> Colors {
+    COLORS.get()
+}
+fn update_theme() {
+    use winreg::{RegKey, enums::*};
+    let mode = crate::panel::config().0.theme;
+    let light = mode == 1
+        || (mode == 0
+            && RegKey::predef(HKEY_CURRENT_USER)
+                .open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")
+                .and_then(|k| k.get_value::<u32, _>("AppsUseLightTheme"))
+                .unwrap_or(0)
+                != 0);
+    COLORS.set(if light { LIGHT } else { DARK });
+}
 unsafe fn show(h: HWND) {
+    update_theme();
+    InvalidateRect(h, null(), 1);
+    InvalidateRect(GetDlgItem(h, EDIT), null(), 1);
+    let opacity = crate::panel::config().0.opacity;
+    let style = GetWindowLongW(h, GWL_EXSTYLE) as u32;
+    if opacity < 100 {
+        SetWindowLongW(h, GWL_EXSTYLE, (style | WS_EX_LAYERED) as _);
+        SetLayeredWindowAttributes(h, 0, (opacity as u32 * 255 / 100) as u8, LWA_ALPHA);
+    } else if style & WS_EX_LAYERED != 0 {
+        SetWindowLongW(h, GWL_EXSTYLE, (style & !WS_EX_LAYERED) as _);
+    }
     let mut p = zeroed();
     GetCursorPos(&mut p);
     position(
@@ -27,6 +76,7 @@ unsafe fn show(h: HWND) {
         MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST),
         SWP_SHOWWINDOW,
     );
+    SendMessageW(h, WM_SIZE, 0, 0);
     let edit = GetDlgItem(h, EDIT);
     SetForegroundWindow(h);
     SetFocus(edit);
@@ -43,8 +93,8 @@ unsafe fn show(h: HWND) {
         }
     }
 }
-fn layout(r: RECT, dpi: i32, height: i32) -> (i32, i32, i32) {
-    let width = (crate::core::WIDTH * dpi / 96).min(r.right - r.left);
+fn layout(r: RECT, dpi: i32, height: i32, logical_width: i32) -> (i32, i32, i32) {
+    let width = (logical_width * dpi / 96).min(r.right - r.left);
     (
         (r.left + r.right - width) / 2,
         r.top + ((r.bottom - r.top - height) / 4).max(0),
@@ -59,7 +109,7 @@ unsafe fn position(h: HWND, monitor: HMONITOR, flags: u32) {
     let (mut x, mut y) = (96, 96);
     GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y);
     let height = crate::panel::height(y as i32);
-    let (left, top, width) = layout(r, x as i32, height);
+    let (left, top, width) = layout(r, x as i32, height, crate::panel::config().0.width);
     SetWindowPos(h, HWND_TOPMOST, left, top, width, height, flags);
 }
 unsafe fn tray(h: HWND, action: u32) -> bool {
@@ -113,7 +163,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
             let d = GetDpiForWindow(h) as i32;
             let mut r: RECT = zeroed();
             GetClientRect(h, &mut r);
-            let margin = 14 * d / 96;
+            let margin = 18 * d / 96;
             MoveWindow(
                 GetDlgItem(h, EDIT),
                 margin,
@@ -123,7 +173,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
                 1,
             );
             let font = CreateFontW(
-                -28 * d / 96,
+                -(crate::panel::config().0.font + 9) * d / 96,
                 0,
                 0,
                 0,
@@ -136,7 +186,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
                 0,
                 5,
                 0,
-                w!("Segoe UI"),
+                w!("Microsoft YaHei UI"),
             );
             let prev = SetWindowLongPtrW(h, GWLP_USERDATA, font as _);
             SendMessageW(GetDlgItem(h, EDIT), WM_SETFONT, font as _, 1);
@@ -144,10 +194,23 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
                 DeleteObject(prev as _);
             }
         }
+        WM_SETTINGCHANGE | WM_THEMECHANGED => {
+            update_theme();
+            InvalidateRect(h, null(), 1);
+            InvalidateRect(GetDlgItem(h, EDIT), null(), 1);
+        }
+        WM_ERASEBKGND => {
+            let mut r = zeroed();
+            GetClientRect(h, &mut r);
+            SetDCBrushColor(a as _, colors().bg);
+            FillRect(a as _, &r, GetStockObject(DC_BRUSH));
+            return 1;
+        }
         WM_CTLCOLOREDIT => {
-            SetTextColor(a as _, 0xffffff);
-            SetBkColor(a as _, 0x424242);
-            return GetClassLongPtrW(h, GCLP_HBRBACKGROUND) as _;
+            SetTextColor(a as _, colors().text);
+            SetBkColor(a as _, colors().bg);
+            SetDCBrushColor(a as _, colors().bg);
+            return GetStockObject(DC_BRUSH) as _;
         }
         WM_PAINT => {
             let mut ps: PAINTSTRUCT = zeroed();
@@ -266,8 +329,9 @@ pub fn run() {
 unsafe fn create_window() -> (HWND, HWND) {
     let class = w!("WoxRustM0");
     let instance = GetModuleHandleW(null());
-    let brush = CreateSolidBrush(0x424242);
+    let brush = null_mut();
     let wc = WNDCLASSW {
+        style: CS_DROPSHADOW,
         lpfnWndProc: Some(proc),
         hInstance: instance,
         lpszClassName: class,
@@ -291,6 +355,14 @@ unsafe fn create_window() -> (HWND, HWND) {
         null(),
     );
     assert!(!h.is_null());
+    use windows_sys::Win32::Graphics::Dwm::*;
+    let corner = DWMWCP_ROUND;
+    DwmSetWindowAttribute(
+        h,
+        DWMWA_WINDOW_CORNER_PREFERENCE as _,
+        (&corner as *const i32).cast(),
+        size_of::<i32>() as _,
+    );
     let edit = CreateWindowExW(
         0,
         w!("EDIT"),
@@ -320,7 +392,8 @@ fn scaled_layout() {
                 right: left + 1920,
                 bottom: 1040,
             };
-            let (x, y, w) = layout(r, dpi, 368 * dpi / 96);
+            let (x, y, w) = layout(r, dpi, 368 * dpi / 96, 800);
+            assert_eq!(layout(r, 192, 368, 1200).2, 1920);
             assert_eq!(w, 800 * dpi / 96);
             assert!(x >= left && x + w <= r.right && y >= 0 && y + 368 * dpi / 96 <= 1040);
         }
