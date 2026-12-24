@@ -216,6 +216,17 @@ fn launcher_render() {
         snapshot(h, "launcher");
         SetWindowTextW(edit, w!(":"));
         snapshot(h, "commands");
+        let expected = bench::status();
+        assert_eq!(expected.2, 9);
+        for _ in 0..10 {
+            SetWindowTextW(edit, w!("："));
+            assert_eq!(bench::status(), expected);
+            assert!(!bench::status().1);
+            SetWindowTextW(edit, w!("：set 蓝牙"));
+            assert_eq!(bench::status().2, 1);
+        }
+        SetWindowTextW(edit, w!("报告：测试"));
+        assert!(bench::status().1);
         DestroyWindow(h);
     }
 }

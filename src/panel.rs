@@ -371,8 +371,12 @@ pub unsafe fn changed(h: HWND) {
         p.files.clear();
         p.locked = false;
         p.offline = false;
-        p.query
-            .update(&String::from_utf16_lossy(&s[..n as usize]), &[]);
+        let mut query = String::from_utf16_lossy(&s[..n as usize]);
+        // Never rewrite filenames, arguments, clipboard text or overlay filters.
+        if p.overlay.is_none() && query.trim_start().starts_with('：') {
+            query = query.replacen('：', ":", 1);
+        }
+        p.query.update(&query, &[]);
         let navigating = crate::worker::navigation(&p.query.raw).is_some() && p.overlay.is_none();
         p.pending = navigating;
         p.search();
@@ -494,61 +498,105 @@ unsafe fn draw_font(size: i32, symbol: bool) -> HFONT {
         font
     })
 }
+// Clip explicitly instead of using DrawTextW's end-ellipsis path on shell filenames.
+fn utf16_boundary(text: &[u16], limit: usize) -> usize {
+    let end = limit.min(text.len());
+    if end > 0 && (0xd800..=0xdbff).contains(&text[end - 1]) {
+        end - 1
+    } else {
+        end
+    }
+}
 unsafe fn line(dc: HDC, rect: RECT, size: i32, color: u32, s: &str, marks: &[usize]) {
-    let font = draw_font(size, false);
-    let old = SelectObject(dc, font);
-    let text: Vec<u16> = s.encode_utf16().collect();
-    let mut r = rect;
-    SetTextColor(dc, color);
-    DrawTextW(
+    let width = rect.right - rect.left;
+    if s.is_empty() || width <= 0 || rect.top >= rect.bottom {
+        return;
+    }
+    let old = SelectObject(dc, draw_font(size, false));
+    let mut text: Vec<u16> = s.encode_utf16().take(8192).collect();
+    let cap = utf16_boundary(&text, 8191);
+    let mut fit = 0;
+    let mut bounds = zeroed();
+    let mut advances = vec![0; cap + 1];
+    if GetTextExtentExPointW(
         dc,
         text.as_ptr(),
-        text.len() as i32,
-        &mut r,
-        DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+        cap as i32,
+        width,
+        &mut fit,
+        advances[1..].as_mut_ptr(),
+        &mut bounds,
+    ) == 0
+    {
+        SelectObject(dc, old);
+        return;
+    }
+    let mut end = utf16_boundary(&text[..cap], fit.max(0) as usize);
+    if end < text.len() {
+        let mut ellipsis = zeroed();
+        GetTextExtentPoint32W(dc, w!("…"), 1, &mut ellipsis);
+        while end > 0 && advances[end] + ellipsis.cx > width {
+            end = utf16_boundary(&text, end - 1);
+        }
+        text.truncate(end);
+        text.push('…' as u16);
+    }
+    SetTextColor(dc, color);
+    ExtTextOutW(
+        dc,
+        rect.left,
+        rect.top,
+        ETO_CLIPPED,
+        &rect,
+        text.as_ptr(),
+        text.len() as _,
+        std::ptr::null(),
     );
-    SetTextColor(dc, crate::ui::colors().accent);
+    let accent = crate::ui::colors().accent;
+    SetTextColor(dc, accent);
+    SetDCBrushColor(dc, accent);
     let mut marked = marks.iter().copied().peekable();
     let mut start = 0;
     for (i, c) in s.chars().enumerate() {
-        if marked.peek().is_none() {
+        let next = start + c.len_utf16();
+        if marked.peek().is_none() || next > end {
             break;
         }
-        let end = start + c.len_utf16();
         if marked.peek() == Some(&i) {
             marked.next();
-            let mut before = zeroed();
-            let mut after = zeroed();
-            GetTextExtentPoint32W(dc, text.as_ptr(), start as _, &mut before);
-            GetTextExtentPoint32W(dc, text.as_ptr(), end as _, &mut after);
-            if rect.left + after.cx + size > rect.right {
-                break;
-            }
-            let left = rect.left + before.cx;
-            TextOutW(
+            let left = rect.left + advances[start];
+            ExtTextOutW(
                 dc,
                 left,
                 rect.top,
+                ETO_CLIPPED,
+                &rect,
                 text[start..].as_ptr(),
                 c.len_utf16() as _,
+                std::ptr::null(),
             );
-            SetDCBrushColor(dc, GetTextColor(dc));
-            let brush = GetStockObject(DC_BRUSH);
-            let bottom = (rect.top + after.cy).min(rect.bottom);
+            let bottom = (rect.top + bounds.cy).min(rect.bottom);
             FillRect(
                 dc,
                 &RECT {
                     left,
                     top: bottom - (size / 12).max(1),
-                    right: rect.left + after.cx,
+                    right: rect.left + advances[next],
                     bottom,
                 },
-                brush,
+                GetStockObject(DC_BRUSH),
             );
         }
-        start = end;
+        start = next;
     }
     SelectObject(dc, old);
+}
+#[test]
+fn truncate_unicode() {
+    let text: Vec<_> = "报告：📁文档".encode_utf16().collect();
+    assert_eq!(utf16_boundary(&text, 4), 3);
+    assert_eq!(utf16_boundary(&text, 5), 5);
+    assert_eq!(utf16_boundary(&text, 0), 0);
 }
 fn symbol(action: Option<&Action>, q: &str, file: bool) -> u16 {
     match action {
@@ -586,16 +634,20 @@ fn symbol(action: Option<&Action>, q: &str, file: bool) -> u16 {
 pub fn edit_size() -> i32 {
     PANEL.with_borrow(|p| p.cfg.font)
 }
-unsafe fn glyph(dc: HDC, mut r: RECT, ch: u16, size: i32) {
-    let font = draw_font(size, true);
-    let old = SelectObject(dc, font);
+unsafe fn glyph(dc: HDC, r: RECT, ch: u16, size: i32) {
+    let old = SelectObject(dc, draw_font(size, true));
+    let mut extent = zeroed();
+    GetTextExtentPoint32W(dc, &ch, 1, &mut extent);
     SetTextColor(dc, crate::ui::colors().accent);
-    DrawTextW(
+    ExtTextOutW(
         dc,
+        (r.left + r.right - extent.cx) / 2,
+        (r.top + r.bottom - extent.cy) / 2,
+        ETO_CLIPPED,
+        &r,
         &ch,
         1,
-        &mut r,
-        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+        std::ptr::null(),
     );
     SelectObject(dc, old);
 }

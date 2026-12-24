@@ -1,4 +1,4 @@
-param([string]$Directory="target/package/WoxRust-0.6.0-windows-x64",[switch]$NoSdk)
+param([string]$Directory="target/package/WoxRust-0.6.1-windows-x64",[switch]$NoSdk)
 $ErrorActionPreference='Stop'
 Set-Location "$PSScriptRoot/.."
 Add-Type @"
@@ -46,6 +46,22 @@ try{
     $rc=New-Object int[] 4
     [void][M0Window]::GetWindowRect($h,$rc)
     $before=$rc[3]-$rc[1]
+    foreach($code in 0x3a,0xff1a){
+      [void][M0Window]::SendMessage($edit,12,0,"")
+      [void][M0Window]::PostMessageW($edit,0x102,$code,0)
+      Start-Sleep -Milliseconds 250
+      if($first.HasExited){throw "Colon input crashed"}
+      [void][M0Window]::GetWindowRect($h,$rc)
+      $height=$rc[3]-$rc[1]
+      if($code -eq 0x3a){$menuHeight=$height}
+      if($height -le $before -or $height -ne $menuHeight){throw "Colon menu mismatch"}
+    }
+    foreach($q in "：set 蓝牙",":file ：","报告：测试","：sys",":file ：","："){
+      [void][M0Window]::SendMessage($edit,12,0,$q)
+      Start-Sleep -Milliseconds 300
+      if($first.HasExited -or $first.Responding -eq $false){throw "Unresponsive after $q"}
+    }
+    "Full-width colon + file-result rendering OK"
     $clock=[Diagnostics.Stopwatch]::StartNew()
     [void][M0Window]::SendMessage($edit,12,0,"a")
     [void][M0Window]::SendMessage($h,15,0,$null)
