@@ -1,0 +1,265 @@
+use super::*;
+use crate::plugins::package;
+use std::path::Path;
+
+struct Editor {
+    title: &'static str,
+    body: String,
+    file: Option<std::path::PathBuf>,
+}
+unsafe extern "system" fn dialog_proc(h: HWND, msg: u32, a: usize, b: isize) -> isize {
+    match msg {
+        WM_INITDIALOG => {
+            SetWindowLongPtrW(h, GWLP_USERDATA, b);
+            let editor = &*(b as *const Editor);
+            SetWindowTextW(h, wide(editor.title).as_ptr());
+            let mut r: RECT = std::mem::zeroed();
+            GetClientRect(h, &mut r);
+            let scale = |n| n * GetDpiForWindow(h) as i32 / 96;
+            let pad = scale(12);
+            let button = scale(96);
+            let row = r.bottom - scale(44);
+            let font = SendMessageW(GetDlgItem(GetWindow(h, GW_OWNER), 132), WM_GETFONT, 0, 0);
+            let add = |id: usize, class, style, x, y, width, height, label: &str| {
+                let child = CreateWindowExW(
+                    0,
+                    class,
+                    wide(label).as_ptr(),
+                    WS_VISIBLE | WS_CHILD | WS_TABSTOP | style,
+                    x,
+                    y,
+                    width,
+                    height,
+                    h,
+                    id as _,
+                    GetModuleHandleW(null()),
+                    null(),
+                );
+                SendMessageW(child, WM_SETFONT, font as usize, 1);
+                child
+            };
+            let edit = add(
+                10,
+                w!("EDIT"),
+                WS_BORDER
+                    | WS_VSCROLL
+                    | ES_MULTILINE as u32
+                    | ES_AUTOVSCROLL as u32
+                    | ES_WANTRETURN as u32
+                    | if editor.file.is_none() {
+                        ES_READONLY as u32
+                    } else {
+                        0
+                    },
+                pad,
+                pad,
+                r.right - 2 * pad,
+                row - 2 * pad,
+                "",
+            );
+            SendMessageW(edit, 0xc5, 262144, 0);
+            SetWindowTextW(edit, wide(&editor.body).as_ptr());
+            if editor.file.is_some() {
+                add(
+                    1,
+                    w!("BUTTON"),
+                    BS_DEFPUSHBUTTON as _,
+                    r.right - 2 * (button + pad),
+                    row,
+                    button,
+                    scale(30),
+                    "保存 / Save",
+                );
+            }
+            add(
+                2,
+                w!("BUTTON"),
+                0,
+                r.right - button - pad,
+                row,
+                button,
+                scale(30),
+                "关闭 / Close",
+            );
+            #[cfg(test)]
+            if AUTO.get() {
+                if editor.file.is_some() {
+                    SetWindowTextW(edit, w!("{\"prefix\":\"中文🦀\"}"));
+                    PostMessageW(h, WM_COMMAND, 1, 0);
+                } else {
+                    PostMessageW(h, WM_CLOSE, 0, 0);
+                }
+            }
+            SetFocus(edit);
+            return 0;
+        }
+        WM_COMMAND if a & 65535 == 1 => {
+            let editor = &*(GetWindowLongPtrW(h, GWLP_USERDATA) as *const Editor);
+            if let Some(file) = &editor.file {
+                if let Err(e) = package::save_config(file, &text(h, 10)) {
+                    MessageBoxW(h, wide(&e).as_ptr(), w!("JSON"), MB_ICONWARNING);
+                    return 1;
+                }
+            }
+            EndDialog(h, 1);
+        }
+        WM_COMMAND if a & 65535 == 2 => {
+            EndDialog(h, 2);
+        }
+        WM_CLOSE => {
+            EndDialog(h, 2);
+        }
+        _ => return 0,
+    }
+    1
+}
+unsafe fn show(h: HWND, editor: Editor) -> Result<(), String> {
+    // DLGTEMPLATE with empty menu, default dialog class and no predefined controls.
+    let template = [
+        WS_CAPTION | WS_SYSMENU | DS_CENTER as u32 | DS_MODALFRAME as u32,
+        0,
+        0,
+        340 << 16,
+        210,
+        0,
+    ];
+    let rc = DialogBoxIndirectParamW(
+        GetModuleHandleW(null()),
+        template.as_ptr().cast(),
+        h,
+        Some(dialog_proc),
+        &editor as *const _ as isize,
+    );
+    if rc < 0 {
+        return Err("无法打开插件窗口".into());
+    }
+    Ok(())
+}
+pub(super) unsafe fn config(h: HWND) -> Result<(), String> {
+    let path = text(h, 132);
+    let file = Path::new(&path);
+    package::manifest(file)?;
+    let config = file.with_file_name("config.json");
+    let body = package::config_body(&config)?;
+    show(
+        h,
+        Editor {
+            title: "插件配置 / config.json · JSON ≤ 16 KiB",
+            body,
+            file: Some(config),
+        },
+    )
+}
+
+pub(super) unsafe fn uninstall(h: HWND) -> Result<(), String> {
+    let raw = text(h, 132);
+    let file = Path::new(&raw);
+    let root = crate::worker::home().join("plugins");
+    let m = package::manifest(file)?;
+    let current = panel::config().0;
+    for (on, path) in crate::plugins::parse(&current.plugins)?.values() {
+        if *on && Path::new(path).parent() == file.parent() {
+            return Err("请先停用插件并保存 / Disable and save first".into());
+        }
+    }
+    let message = format!(
+        "永久删除 {} v{} 的 EXE、清单和配置？\n{}\nDelete this version and its configuration permanently?",
+        m.id,
+        m.version,
+        file.parent().unwrap().display()
+    );
+    if MessageBoxW(
+        h,
+        wide(&message).as_ptr(),
+        w!("卸载 / Uninstall"),
+        MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
+    ) != IDYES
+    {
+        return Ok(());
+    }
+    package::uninstall(&root, file)?;
+    let entries = lines(&text(h, 129))
+        .into_iter()
+        .filter(|s| {
+            s.split_once(' ')
+                .is_none_or(|(_, path)| Path::new(path).parent() != file.parent())
+        })
+        .collect::<Vec<_>>();
+    SetDlgItemTextW(h, 129, wide(&entries.join("\r\n")).as_ptr());
+    PLUGIN.reset(h);
+    PLUGIN.list(h);
+    MessageBoxW(
+        h,
+        w!("文件已清理，请保存设置更新列表。 / Save settings to update the list."),
+        w!("Wox Rust"),
+        MB_OK,
+    );
+    Ok(())
+}
+
+pub(super) unsafe fn logs(h: HWND) -> Result<(), String> {
+    use std::io::Read;
+    let path = text(h, 132);
+    let id = format!("{:016x}", crate::plugins::log_id(&path));
+    let mut body = String::new();
+    for name in ["plugins.log", "plugins.old.log"] {
+        let file = crate::worker::home().join(name);
+        if !file.is_file() {
+            continue;
+        }
+        let mut raw = String::new();
+        std::fs::File::open(file)
+            .and_then(|f| f.take(140000).read_to_string(&mut raw))
+            .map_err(|e| e.to_string())?;
+        for line in raw
+            .lines()
+            .rev()
+            .filter(|s| path.is_empty() || s.split_whitespace().nth(1) == Some(&id))
+            .take(200)
+        {
+            body.push_str(line);
+            body.push_str("\r\n");
+        }
+    }
+    if body.is_empty() {
+        body = "暂无记录 / No records".into()
+    }
+    show(
+        h,
+        Editor {
+            title: "运行日志 / Logs · Unix 时间 / ID / ms / 状态 ↓",
+            body,
+            file: None,
+        },
+    )
+}
+
+#[cfg(test)]
+thread_local! {static AUTO:Cell<bool>=const{Cell::new(false)};}
+#[test]
+fn editor_roundtrip() {
+    let file = std::env::temp_dir().join(format!(
+        "wox-edit-{:?}.json",
+        windows::core::GUID::new().unwrap()
+    ));
+    AUTO.set(true);
+    for path in [Some(file.clone()), None] {
+        unsafe {
+            show(
+                null_mut(),
+                Editor {
+                    title: "test",
+                    body: "{}".into(),
+                    file: path,
+                },
+            )
+            .unwrap();
+        }
+    }
+    AUTO.set(false);
+    assert_eq!(
+        package::config_body(&file).unwrap(),
+        r#"{"prefix":"中文🦀"}"#
+    );
+    std::fs::remove_file(file).unwrap();
+}

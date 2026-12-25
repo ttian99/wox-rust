@@ -25,6 +25,12 @@ fn read(path: &Path) -> Result<Vec<u8>> {
     Ok(data)
 }
 pub fn manifest(path: &Path) -> Result<Manifest> {
+    if !managed(path)
+        || !path.is_absolute()
+        || path.to_string_lossy().starts_with(['/', char::from(92)])
+    {
+        return Err("请选择本地 plugin.json");
+    }
     let m: Manifest =
         serde_json::from_slice(&read(path)?).map_err(|_| "清单格式错误 / Invalid manifest")?;
     let valid = |s: &str| {
@@ -163,9 +169,269 @@ pub fn install(zip: &Path, root: &Path) -> Result<(String, String)> {
     result
 }
 
+pub fn config_body(file: &Path) -> std::result::Result<String, String> {
+    if !file.try_exists().map_err(|e| e.to_string())? {
+        return Ok("{}".into());
+    }
+    let data = read(file)?;
+    let raw = String::from_utf8(data).map_err(|e| e.to_string())?;
+    Ok(raw.replace("\r\n", "\n").replace('\n', "\r\n"))
+}
+pub fn save_config(file: &Path, raw: &str) -> std::result::Result<(), String> {
+    let raw = raw.replace("\r\n", "\n");
+    let value: serde_json::Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+    if !value.is_object() || raw.len() > 16384 {
+        return Err("需要 16 KiB 以内的 JSON 对象 / Expected object".into());
+    }
+    use std::io::Write;
+    let tmp = file.with_file_name(format!(
+        "{:?}.tmp",
+        windows::core::GUID::new().map_err(|e| e.to_string())?
+    ));
+    let mut out = fs::File::create_new(&tmp).map_err(|e| e.to_string())?;
+    let result = out.write_all(raw.as_bytes()).and_then(|_| out.sync_all());
+    drop(out);
+    if let Err(e) = result.and_then(|_| fs::rename(&tmp, file)) {
+        let _ = fs::remove_file(tmp);
+        return Err(e.to_string());
+    }
+    Ok(())
+}
+
+fn installed(root: &Path, file: &Path) -> Result<Manifest> {
+    use std::os::windows::fs::MetadataExt;
+    let m = manifest(file)?;
+    let dir = root.join(format!("{}-{}", m.id, m.version));
+    let normal = |p: &Path| fs::symlink_metadata(p).is_ok_and(|a| a.file_attributes() & 1024 == 0);
+    if file != dir.join("plugin.json")
+        || !normal(root)
+        || !normal(&dir)
+        || !normal(file)
+        || !normal(&dir.join(&m.entry))
+    {
+        return Err("只支持应用安装的本地插件 / Not managed");
+    }
+    Ok(m)
+}
+pub fn uninstall(root: &Path, file: &Path) -> Result<()> {
+    let m = installed(root, file)?;
+    let dir = file.parent().unwrap();
+    let err = "清理失败，检查占用或额外文件 / Check for extra files";
+    let allowed = ["plugin.json", "config.json", m.entry.as_str()];
+    for entry in fs::read_dir(dir).map_err(|_| err)? {
+        let entry = entry.map_err(|_| err)?;
+        if !entry.file_type().is_ok_and(|t| t.is_file())
+            || !entry
+                .file_name()
+                .to_str()
+                .is_some_and(|s| allowed.contains(&s))
+        {
+            return Err(err);
+        }
+    }
+    fs::remove_file(dir.join(m.entry)).map_err(|_| err)?;
+    let config = dir.join("config.json");
+    if config.exists() {
+        fs::remove_file(config).map_err(|_| err)?
+    }
+    fs::remove_file(file)
+        .and_then(|_| fs::remove_dir(dir))
+        .map_err(|_| err)
+}
+
+pub fn upgrade(root: &Path, old: &Path, new: &Path) -> Result<bool> {
+    let a = installed(root, old)?;
+    let b = installed(root, new)?;
+    let version = |s: &str| {
+        s.split('.')
+            .filter_map(|n| n.parse::<u32>().ok())
+            .collect::<Vec<_>>()
+    };
+    if a.id != b.id || version(&a.version) >= version(&b.version) {
+        return Err("不是同一插件的新版本");
+    }
+    Ok(old.with_file_name("config.json").is_file() && !new.with_file_name("config.json").exists())
+}
+pub fn migrate(root: &Path, old: &Path, new: &Path) -> Result<()> {
+    use std::io::Write;
+    if !upgrade(root, old, new)? {
+        return Err("无可迁移配置或目标配置已存在");
+    }
+    let bytes = read(&old.with_file_name("config.json"))?;
+    if !serde_json::from_slice::<serde_json::Value>(&bytes).is_ok_and(|v| v.is_object()) {
+        return Err("旧配置无效");
+    }
+    let dest = new.with_file_name("config.json");
+    let mut out = fs::File::create_new(&dest).map_err(|_| "无法创建新配置")?;
+    if out.write_all(&bytes).and_then(|_| out.sync_all()).is_err() {
+        drop(out);
+        let _ = fs::remove_file(dest);
+        return Err("迁移写入失败");
+    }
+    Ok(())
+}
+
+pub struct Verified {
+    pub digest: String,
+    _locks: Vec<fs::File>,
+}
+pub fn fingerprint(path: &Path) -> Result<Verified> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::{Win32::Security::Cryptography::CryptHashCertificate2, core::w};
+    let mut locks = vec![];
+    let mut digest = String::new();
+    let mut hash = |file: &Path, limit: u64| -> Result<()> {
+        let err = "插件校验失败 / Cannot verify plugin";
+        let mut lock = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(file)
+            .map_err(|_| err)?;
+        let mut data = vec![];
+        (&mut lock)
+            .take(limit + 1)
+            .read_to_end(&mut data)
+            .map_err(|_| err)?;
+        if data.len() as u64 > limit {
+            return Err("插件文件过大 / Plugin too large");
+        }
+        let mut buf = [0u8; 32];
+        let mut n = 32;
+        if unsafe {
+            CryptHashCertificate2(
+                w!("SHA256"),
+                0,
+                std::ptr::null(),
+                data.as_ptr(),
+                data.len() as u32,
+                buf.as_mut_ptr(),
+                &mut n,
+            )
+        } == 0
+            || n != 32
+        {
+            return Err(err);
+        }
+        digest.push_str(&buf.iter().map(|v| format!("{v:02x}")).collect::<String>());
+        locks.push(lock);
+        Ok(())
+    };
+    if managed(path) {
+        hash(path, 16384)?;
+        hash(
+            &path.with_file_name(manifest(path)?.entry),
+            32 * 1024 * 1024,
+        )?;
+    } else {
+        hash(path, 64 * 1024 * 1024)?
+    }
+    Ok(Verified {
+        digest,
+        _locks: locks,
+    })
+}
+pub fn verify(path: &Path, expected: &str) -> Result<Verified> {
+    if expected.is_empty() {
+        return Err("请在设置中保存并确认插件 / Trust plugin first");
+    }
+    let current = fingerprint(path)?;
+    if current.digest != expected {
+        return Err("文件变更，已阻止运行。请核实后重新保存 / Plugin changed");
+    }
+    Ok(current)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "build Python ZIP with examples/plugins/build.ps1 -Python first"]
+    fn python_zip() {
+        let root = std::env::temp_dir().join(format!(
+            "wox Python 中文 {:?}",
+            windows::core::GUID::new().unwrap()
+        ));
+        let zip = std::env::current_dir()
+            .unwrap()
+            .join("target/plugin-examples/pyecho/pyecho-1.0.0.zip");
+        let (_, path) = install(&zip, &root).unwrap();
+        let file = Path::new(&path);
+        save_config(&file.with_file_name("config.json"), r#"{"prefix":"插件"}"#).unwrap();
+        let hash = fingerprint(file).unwrap().digest;
+        let guard = verify(file, &hash).unwrap();
+        let rows = super::super::run(&path, "中文：🦀", Duration::from_secs(3)).unwrap();
+        assert!(matches!(&rows[0].2,crate::core::Action::Text(t) if t=="插件中文：🦀"));
+        drop(guard);
+        uninstall(&root, file).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
+    #[test]
+    #[ignore = "build count ZIP first"]
+    fn count_zip() {
+        let root = std::env::temp_dir().join(format!(
+            "wox-count-{:?}",
+            windows::core::GUID::new().unwrap()
+        ));
+        let zip = std::env::current_dir()
+            .unwrap()
+            .join("target/plugin-examples/count/count-1.0.0.zip");
+        let (_, path) = install(&zip, &root).unwrap();
+        let rows = super::super::run(&path, "你好 🦀", Duration::from_secs(3)).unwrap();
+        assert_eq!(rows.len(), 3);
+        for (row, n) in rows.iter().zip(["4", "3", "11"]) {
+            assert!(matches!(&row.2,crate::core::Action::Text(t) if t==n));
+        }
+        uninstall(&root, Path::new(&path)).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
+    #[test]
+    fn lifecycle() {
+        let root = std::env::temp_dir().join(format!(
+            "wox-upgrade-{:?}",
+            windows::core::GUID::new().unwrap()
+        ));
+        let make = |version: &str| {
+            let dir = root.join(format!("echo-{version}"));
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("echo.exe"), b"abc").unwrap();
+            let p = dir.join("plugin.json");
+            fs::write(
+                &p,
+                include_str!("../../examples/plugins/echo.json").replace("1.0.0", version),
+            )
+            .unwrap();
+            p
+        };
+        let old = make("1.2.0");
+        let new = make("1.10.0");
+        let cfg = old.with_file_name("config.json");
+        save_config(&cfg, r#"{"prefix":"你好"}"#).unwrap();
+        assert!(save_config(&cfg, "[]").is_err());
+        assert!(migrate(&root, &new, &old).is_err());
+        migrate(&root, &old, &new).unwrap();
+        assert_eq!(
+            config_body(&new.with_file_name("config.json")).unwrap(),
+            config_body(&cfg).unwrap()
+        );
+        assert!(migrate(&root, &old, &new).is_err());
+        let digest = fingerprint(&old).unwrap().digest;
+        assert!(
+            digest.ends_with("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+        );
+        assert!(verify(&old, "").is_err());
+        fs::write(old.with_file_name("echo.exe"), b"modified").unwrap();
+        assert!(verify(&old, &digest).is_err());
+        let extra = old.with_file_name("user.txt");
+        fs::write(&extra, b"keep").unwrap();
+        assert!(uninstall(&root, &old).is_err());
+        assert!(extra.exists());
+        fs::remove_file(extra).unwrap();
+        assert!(uninstall(&root.join("foreign"), &old).is_err());
+        uninstall(&root, &old).unwrap();
+        assert!(new.exists());
+        uninstall(&root, &new).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
     #[test]
     fn package_contract() {
         let dir = std::env::temp_dir().join(format!(

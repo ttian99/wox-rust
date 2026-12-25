@@ -1,4 +1,4 @@
-# Wox Rust 1.3.0 发布与验收
+# Wox Rust 1.4.0 发布与验收
 
 [项目首页](../README.md) · [使用指南](guide.md) · [随包速查](README.txt) · [插件协议](plugins.md) · [进度和实测数据](p10-p19.md)
 
@@ -38,6 +38,9 @@ cargo test --locked --offline
 cargo build --locked --offline --example echo
 # 在交互桌面单独运行，需 Ctrl+Alt+V 可用。注册后注入热键消息，临时窗口会切换焦点，直接插入文本，不改系统剪贴板。
 cargo test --locked --offline paste_window_pair -- --ignored --nocapture
+# 需 Windows Python 及 PyInstaller，构建真实安装测试所需 ZIP
+./examples/plugins/build.ps1 -Python
+./examples/plugins/build.ps1 -Count
 cargo test --locked --offline -- --ignored --skip stability --skip launch_fixtures --skip shell_drop_and_locate --skip sdk_recovery --skip paste_window_pair --test-threads=1
 ./scripts/verify-offline.ps1
 ./scripts/verify-transfer.ps1

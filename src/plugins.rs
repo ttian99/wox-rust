@@ -303,6 +303,12 @@ pub fn report(path: &str, state: &'static str) {
         map.insert(path.to_owned(), state);
     }
 }
+pub fn log_id(path: &str) -> u64 {
+    std::hash::BuildHasher::hash_one(
+        &std::hash::BuildHasherDefault::<std::collections::hash_map::DefaultHasher>::default(),
+        path,
+    )
+}
 pub fn log(dir: &Path, path: &str, elapsed: Duration) {
     use std::{
         fs,
@@ -319,10 +325,7 @@ pub fn log(dir: &Path, path: &str, elapsed: Duration) {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
-        let id = std::hash::BuildHasher::hash_one(
-            &std::hash::BuildHasherDefault::<std::collections::hash_map::DefaultHasher>::default(),
-            path,
-        );
+        let id = log_id(path);
         let _ = writeln!(
             f,
             "{seconds} {id:016x} {}ms {}",
@@ -367,4 +370,47 @@ pub fn version(path: &str) -> Option<String> {
             b & 65535
         ))
     }
+}
+
+#[test]
+#[ignore = "build debug echo first"]
+fn plugin_stress() {
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessHandleCount};
+    let handles = || unsafe {
+        let mut n = 0;
+        assert_ne!(GetProcessHandleCount(GetCurrentProcess(), &mut n), 0);
+        n
+    };
+    let exe = std::env::current_exe()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("examples/echo.exe");
+    let path = exe.to_str().unwrap();
+    let digest = package::fingerprint(&exe).unwrap().digest;
+    let before = handles();
+    for n in 0..500 {
+        let _guard = package::verify(&exe, &digest).unwrap();
+        let (input, error) = match n % 50 {
+            0 => ("__timeout", Some("插件超时 / Timeout")),
+            1 => ("__crash", Some("插件异常退出 / Plugin failed")),
+            2 => ("__large", Some("结果超过 64 KiB / Output too large")),
+            _ => ("中文：🦀", None),
+        };
+        let result = run(
+            path,
+            input,
+            Duration::from_millis(if input == "__timeout" { 150 } else { 3000 }),
+        );
+        assert_eq!(result.as_ref().err().copied(), error, "iteration {n}");
+        if let Ok(rows) = result {
+            assert!(matches!(&rows[0].2,Action::Text(s) if s==input))
+        }
+    }
+    thread::sleep(Duration::from_millis(200));
+    let after = handles();
+    println!("500 iterations, handles {before} -> {after}");
+    assert!(after <= before + 8);
 }

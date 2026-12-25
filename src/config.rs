@@ -34,6 +34,7 @@ pub struct Config {
     pub clip_key: bool,
     pub clip_store: bool,
     pub plugins: String,
+    pub plugin_hashes: BTreeMap<String, String>,
     pub aliases: String,
     pub templates: BTreeMap<String, String>,
 }
@@ -72,6 +73,7 @@ impl Default for Config {
             clip_key: false,
             clip_store: false,
             plugins: String::new(),
+            plugin_hashes: BTreeMap::new(),
             aliases: String::new(),
             templates: BTreeMap::from([
                 ("g".into(), "https://www.google.com/search?q={q}".into()),

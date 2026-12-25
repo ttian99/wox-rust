@@ -1599,7 +1599,13 @@ unsafe fn execute(h: HWND, a: Option<Action>) {
         Some(Action::Plugin(path, query)) => PANEL.with_borrow_mut(|p| {
             let sent = p.worker.as_ref().is_some_and(|w| {
                 w.plugins
-                    .try_send((p.query.seq, path, query, crate::plugins::generation()))
+                    .try_send((
+                        p.query.seq,
+                        path.clone(),
+                        query,
+                        crate::plugins::generation(),
+                        p.cfg.plugin_hashes.get(&path).cloned().unwrap_or_default(),
+                    ))
                     .is_ok()
             });
             p.external = vec![(

@@ -224,7 +224,7 @@ fn fingerprint(data: &str) -> u64 {
     state.finish()
 }
 pub struct Worker {
-    pub plugins: SyncSender<(u64, String, String, u64)>,
+    pub plugins: SyncSender<PluginJob>,
     pub files: mpsc::Sender<(u64, String)>,
     pub rx: Receiver<Event>,
     refresh: SyncSender<()>,
@@ -254,6 +254,7 @@ struct IconCache {
     order: std::collections::VecDeque<String>,
     icons: HashMap<String, Option<Icon>>,
 }
+pub type PluginJob = (u64, String, String, u64, String);
 impl Worker {
     pub fn start(wake: impl Fn() + Send + Clone + 'static) -> Self {
         Self::start_in(wake, home(), std::time::Duration::from_secs(180))
@@ -265,20 +266,24 @@ impl Worker {
     ) -> Self {
         let (tx, rx) = mpsc::channel();
         let log_dir = dir.clone();
-        let (plugins, jobs) = mpsc::sync_channel::<(u64, String, String, u64)>(0);
+        let (plugins, jobs) = mpsc::sync_channel::<PluginJob>(0);
         let output = tx.clone();
         let notify = wake.clone();
         std::thread::spawn(move || {
-            for (seq, path, query, epoch) in jobs {
+            for (seq, path, query, epoch, expected) in jobs {
                 let started = std::time::Instant::now();
                 crate::plugins::report(&path, "运行中 / Running");
                 let rows = guarded(|| {
-                    let result = crate::plugins::invoke(
-                        &path,
-                        &query,
-                        std::time::Duration::from_secs(3),
-                        epoch,
-                    );
+                    let result =
+                        crate::plugins::package::verify(std::path::Path::new(&path), &expected)
+                            .and_then(|_verified| {
+                                crate::plugins::invoke(
+                                    &path,
+                                    &query,
+                                    std::time::Duration::from_secs(3),
+                                    epoch,
+                                )
+                            });
                     crate::plugins::report(
                         &path,
                         result.as_ref().err().copied().unwrap_or("成功 / OK"),

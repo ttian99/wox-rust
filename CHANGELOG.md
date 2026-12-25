@@ -1,5 +1,11 @@
 # 更新日志
 
+## v1.4.0（发布候选版）
+
+- 新增插件清单和本地 ZIP 安装。支持独立配置编辑、可选升级迁移和单版本卸载。
+- 启用前展示权限和 EXE 指纹，运行前校验文件变化。已有插件请先保存设置并重新确认来源。插件拥有当前用户权限，无沙箱。
+- 设置页可查看运行日志。提供 Rust、Python 示例及本地字数统计插件。
+
 ## [v1.3.0](https://github.com/ttian99/wox-rust/releases/tag/v1.3.0)
 
 **Windows x64** · [ZIP 免安装版](https://github.com/ttian99/wox-rust/releases/download/v1.3.0/WoxRust-1.3.0-windows-x64.zip) · [MSI 安装版](https://github.com/ttian99/wox-rust/releases/download/v1.3.0/WoxRust-1.3.0-windows-x64.msi) · [完整变更](https://github.com/ttian99/wox-rust/compare/v1.2.0...v1.3.0)

@@ -1,8 +1,9 @@
-param([switch]$Python)
+param([switch]$Python, [switch]$Count)
+if ($Count -and $Python) { throw "Select one example" }
 $ErrorActionPreference = 'Stop'
 Push-Location "$PSScriptRoot/../.."
 try {
-    $name = if ($Python) { 'pyecho' } else { 'echo' }
+    $name = if ($Python) { 'pyecho' } elseif ($Count) { 'count' } else { 'echo' }
     $out = (New-Item -ItemType Directory -Force "target/plugin-examples/$name").FullName
     $manifest = "$PSScriptRoot/$name.json"
     $version = (Get-Content -Raw $manifest | ConvertFrom-Json).version
@@ -10,10 +11,10 @@ try {
         python -m PyInstaller --onefile --name pyecho --distpath $out --workpath "$out/work" --specpath $out "$PSScriptRoot/echo.py"
         if ($LASTEXITCODE) { throw 'PyInstaller failed' }
     } else {
-        cargo build --locked --release --example echo
+        cargo build --locked --release --example $name
         if ($LASTEXITCODE) { throw 'Cargo failed' }
         $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { 'target' }
-        Copy-Item "$target/release/examples/echo.exe" $out -Force
+        Copy-Item "$target/release/examples/$name.exe" $out -Force
     }
     Copy-Item $manifest "$out/plugin.json" -Force
     $zip = "$out/$name-$version.zip"

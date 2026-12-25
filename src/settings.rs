@@ -1,4 +1,6 @@
 #![allow(unsafe_op_in_unsafe_fn)]
+#[path = "plugin_ui.rs"]
+mod plugin_ui;
 #[path = "settings_view.rs"]
 mod view;
 use crate::{
@@ -95,7 +97,9 @@ const PAGES: [&[i32]; 9] = [
         171, 172, 173, 174, 180, 181, 182, 183, 219, 220, 221, 222, 223, 224, 225,
     ],
     &[86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 230, 231],
-    &[130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 232],
+    &[
+        130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 232, 250, 251, 252, 253,
+    ],
     &[
         23, 50, 150, 151, 208, 209, 210, 211, 233, 234, 240, 241, 242, 243, 244, 245,
     ],
@@ -513,6 +517,32 @@ unsafe fn poll_install(h: HWND) -> bool {
                     key.trim_start_matches(['+', '-']).eq_ignore_ascii_case(&id)
                 })
             }) {
+                let root = crate::worker::home().join("plugins");
+                let old = std::path::Path::new(current[index].split_once(' ').unwrap().1);
+                let new = std::path::Path::new(&file);
+                if crate::plugins::package::upgrade(&root, old, new) == Ok(true) {
+                    let prompt = format!(
+                        "将旧配置复制给新版本？配置可能包含敏感信息，旧文件将保留。\n{}\n→ {}\nCopy config to the new version?",
+                        old.display(),
+                        new.display()
+                    );
+                    if MessageBoxW(
+                        h,
+                        wide(&prompt).as_ptr(),
+                        w!("升级 / Upgrade"),
+                        MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
+                    ) == IDYES
+                    {
+                        if let Err(e) = crate::plugins::package::migrate(&root, old, new) {
+                            MessageBoxW(
+                                h,
+                                wide(e).as_ptr(),
+                                w!("迁移失败 / Migration failed"),
+                                MB_ICONWARNING,
+                            );
+                        }
+                    }
+                }
                 SendDlgItemMessageW(h, 130, LB_SETCURSEL, index, 0);
             }
             SetDlgItemTextW(h, 131, wide(&id).as_ptr());
@@ -649,6 +679,7 @@ unsafe fn transfer(h: HWND, id: usize) -> Result<(), String> {
         PLUGIN.flush(h)?;
         let mut c = read(h)?;
         c.plugins.clear();
+        c.plugin_hashes.clear();
         if let Some(dir) = choose(h, true)? {
             let path = c.export(std::path::Path::new(&dir))?;
             MessageBoxW(
@@ -724,6 +755,7 @@ unsafe fn read(h: HWND) -> Result<Config, String> {
         clip_key: checked(h, 240),
         clip_store: checked(h, 245) && checked(h, 50),
         plugins: text(h, 129),
+        plugin_hashes: panel::appearance(|c| c.plugin_hashes.clone()),
         aliases: text(h, 39),
         templates: config::templates(&text(h, 30))?,
     };
@@ -734,15 +766,28 @@ unsafe fn save(h: HWND) -> Result<(), String> {
     ALIAS.flush(h)?;
     WEB.flush(h)?;
     PLUGIN.flush(h)?;
-    let c = read(h)?;
+    let mut c = read(h)?;
+    c.plugin_hashes.clear();
     let owner = GetWindow(h, GW_OWNER);
     let old = panel::config().0;
     let previous = crate::plugins::parse(&old.plugins)?;
     for (id, (on, path)) in crate::plugins::parse(&c.plugins)? {
-        if !on || previous.get(&id) == Some(&(true, path)) {
+        if !on {
             continue;
         }
         let file = std::path::Path::new(path);
+        let verified = crate::plugins::package::fingerprint(file)?;
+        c.plugin_hashes.insert(path.into(), verified.digest.clone());
+        let previous_hash = old.plugin_hashes.get(path);
+        if previous.get(&id) == Some(&(true, path)) && previous_hash == Some(&verified.digest) {
+            continue;
+        }
+        let warning = if previous_hash.is_some_and(|s| s != &verified.digest) {
+            "文件已变更 / Files changed!"
+        } else {
+            "确认来源 / Verify source"
+        };
+        let digest = &verified.digest[verified.digest.len() - 64..];
         let info = if crate::plugins::package::managed(file) {
             let m = crate::plugins::package::manifest(file)?;
             format!(
@@ -753,7 +798,7 @@ unsafe fn save(h: HWND) -> Result<(), String> {
             "旧版 EXE，未声明权限 / Legacy EXE".into()
         };
         let prompt = format!(
-            "{id}\n{info}\n{path}\n\n权限声明不限制实际访问。插件能以你的身份读取文件、联网和启动程序。仅启用可信来源，继续吗？\nNo sandbox. The plugin runs with your full user privileges. Enable?"
+            "{warning}\n{id}\n{info}\n{path}\nEXE SHA-256: {digest}\n\n权限声明不限制实际访问。插件能以你的身份读取文件、联网和启动程序。仅启用可信来源，继续吗？\nNo sandbox. The plugin runs with your full user privileges. Enable?"
         );
         if MessageBoxW(
             h,
@@ -1131,6 +1176,14 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
                 }
                 90 if a >> 16 == LBN_SELCHANGE as usize => ALIAS.edit(h, 0),
                 130 if a >> 16 == LBN_SELCHANGE as usize => PLUGIN.edit(h, 0),
+                253 => plugin_ui::uninstall(h),
+                251 => plugin_ui::logs(h),
+                250 => plugin_ui::config(h),
+                252 => open_folder(
+                    std::path::Path::new(&text(h, 132))
+                        .parent()
+                        .map(|p| p.to_owned()),
+                ),
                 133..=136 => PLUGIN.edit(h, (a & 65535) - 130),
                 110 if a >> 16 == LBN_SELCHANGE as usize => WEB.edit(h, 0),
                 113 | 114 | 116 => WEB.edit(h, (a & 65535) - 110),
@@ -2031,7 +2084,7 @@ pub unsafe fn show(owner: HWND) {
     add(
         95,
         "BUTTON",
-        label("文件 / ZIP", "File / ZIP"),
+        label("选择文件", "File…"),
         24,
         310,
         104,
@@ -2165,7 +2218,7 @@ pub unsafe fn show(owner: HWND) {
     add(
         135,
         "BUTTON",
-        label("选择文件", "File…"),
+        label("文件 / ZIP", "File / ZIP"),
         24,
         310,
         104,
@@ -2184,7 +2237,15 @@ pub unsafe fn show(owner: HWND) {
         32,
         0,
     );
-    add(134, "BUTTON", label("删除", "Delete"), 492, 310, 104, 32, 0);
+    for (id, x, name) in [
+        (250, 24, label("插件配置", "Config")),
+        (251, 170, label("运行日志", "Logs")),
+        (252, 316, label("打开目录", "Folder")),
+        (253, 462, label("卸载清理", "Uninstall")),
+    ] {
+        add(id, "BUTTON", name, x, 402, 134, 32, 0);
+    }
+    add(134, "BUTTON", label("移除", "Remove"), 492, 310, 104, 32, 0);
     caption(208, label("上限 (1–100)", "Limit (1–100)"), 24, 274, 135);
     add(
         209,
@@ -2288,9 +2349,9 @@ pub unsafe fn show(owner: HWND) {
             "Select a plugin for version and last result",
         ),
         24,
-        368,
+        350,
         572,
-        68,
+        48,
         0,
     );
     add(

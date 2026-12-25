@@ -28,6 +28,12 @@ Get-FileHash .\WoxRust-1.3.0-windows-x64.zip -Algorithm SHA256
 
 首次启动默认显示搜索框，支持拖动空白搜索栏和右键编辑。按 **Ctrl + Alt + Space** 唤起，右键点击搜索框，选择 **设置**。需要拼音搜索时按 **F2** 开启。文件混搜需要另行运行 [Everything](https://www.voidtools.com/) 并将 x64 SDK 的 `Everything64.dll` 放在程序旁边。程序搜索、计算和目录导航可以独立使用。
 
+## v1.4.0 插件管理（候选版）
+
+下载区仍为 v1.3.0。使用候选版时，从设置 → 插件 → 文件 / ZIP 安装可信的[本地示例](examples/plugins/README.md)。启用并保存后，输入 `:plug count 你好 🦀` 统计字符和字节。已有插件需重新保存设置并确认来源。
+
+![插件管理](docs/images/plugins.png)
+
 ## v1.3.0 新功能
 
 本版新增剪贴板增强和效率工具。输入 `:` 浏览分组，试试 `: 转换` 筛选命令，或用 `:clip` 搜索已开启的剪贴板历史。
@@ -112,7 +118,7 @@ cargo clippy --locked --all-targets -- -D warnings
 
 - 配置和历史位于 `%LOCALAPPDATA%\WoxRust`。**F6** 暂停或恢复记录，**F7** 确认后清空历史、使用次数及查询偏好。
 - 剪贴板历史默认关闭，开启后默认只在内存中保留 30 条文本。v1.3.0 可在“隐私与历史”中单独启用加密保存、过期清理、来源排除及 Ctrl+Alt+V。详见[剪贴板使用说明](docs/guide.md#clipboard)。
-- CMD 和外部插件会执行本机代码。插件默认未配置，没有沙箱，仅启用可信插件。P17 开发版可选择 EXE、plugin.json 或本地 ZIP，支持自定义配置和权限提示。详见[插件协议和示例](docs/plugins.md)。
+- CMD 和外部插件会执行本机代码。插件默认未配置，没有沙箱，仅启用可信插件。v1.4.0 候选版可安装本地 ZIP，支持配置编辑、升级迁移、运行日志和启动前 SHA-256 校验。详见[插件协议和示例](docs/plugins.md)。
 
 <details>
 <summary>查看隐私与历史设置</summary>
