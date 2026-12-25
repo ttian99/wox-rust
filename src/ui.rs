@@ -253,6 +253,14 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
         WM_CLIPBOARDUPDATE => crate::panel::clip_update(h),
         WM_MOUSEMOVE => crate::panel::pointer(h, b),
         WM_MOUSEWHEEL => crate::panel::wheel(h, a),
+        WM_RBUTTONUP if (b >> 16) as i16 as i32 * 96 < 60 * GetDpiForWindow(h) as i32 => {
+            let mut pt = POINT {
+                x: b as i16 as i32,
+                y: (b >> 16) as i16 as i32,
+            };
+            ClientToScreen(h, &mut pt);
+            input_menu(GetDlgItem(h, EDIT), pt);
+        }
         WM_RBUTTONUP => crate::panel::menu(h, Some(b)),
         WM_LBUTTONUP => crate::panel::click(h, b),
         crate::panel::READY => crate::panel::ready(h),
@@ -396,6 +404,76 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
     0
 }
 thread_local! {static IME: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };}
+unsafe fn input_menu(edit: HWND, pt: POINT) {
+    use windows_sys::Win32::{
+        System::DataExchange::IsClipboardFormatAvailable, UI::Controls::EM_GETSEL,
+    };
+    let menu = CreatePopupMenu();
+    if menu.is_null() {
+        return;
+    }
+    let selection = SendMessageW(edit, EM_GETSEL, 0, 0) as u32;
+    let selected = selection as u16 != (selection >> 16) as u16;
+    let paste = IsClipboardFormatAvailable(13 /* CF_UNICODETEXT */) != 0;
+    let en = crate::panel::appearance(|cfg| cfg.english);
+    let flags = |enabled| if enabled { MF_STRING } else { MF_GRAYED };
+    AppendMenuW(
+        menu,
+        flags(selected),
+        1,
+        if en {
+            w!("Cut\tCtrl+X")
+        } else {
+            w!("剪切\tCtrl+X")
+        },
+    );
+    AppendMenuW(
+        menu,
+        flags(selected),
+        2,
+        if en {
+            w!("Copy\tCtrl+C")
+        } else {
+            w!("复制\tCtrl+C")
+        },
+    );
+    AppendMenuW(
+        menu,
+        flags(paste),
+        3,
+        if en {
+            w!("Paste\tCtrl+V")
+        } else {
+            w!("粘贴\tCtrl+V")
+        },
+    );
+    AppendMenuW(menu, MF_SEPARATOR, 0, null());
+    AppendMenuW(
+        menu,
+        MF_STRING,
+        4,
+        if en { w!("Settings") } else { w!("设置") },
+    );
+    let h = GetParent(edit);
+    let id = TrackPopupMenu(
+        menu,
+        TPM_RETURNCMD | TPM_RIGHTBUTTON,
+        pt.x,
+        pt.y,
+        0,
+        h,
+        null(),
+    );
+    DestroyMenu(menu);
+    match id {
+        1 => SendMessageW(edit, WM_CUT, 0, 0),
+        2 => SendMessageW(edit, WM_COPY, 0, 0),
+        3 => SendMessageW(edit, WM_PASTE, 0, 0),
+        4 => PostMessageW(h, WM_APP + 3, 0, 0) as isize,
+        _ => 0,
+    };
+}
+
 unsafe extern "system" fn input_proc(
     edit: HWND,
     msg: u32,
@@ -404,6 +482,18 @@ unsafe extern "system" fn input_proc(
     _: usize,
     _: usize,
 ) -> isize {
+    if msg == WM_CONTEXTMENU {
+        let mut pt = POINT {
+            x: b as i16 as i32,
+            y: (b >> 16) as i16 as i32,
+        };
+        if b == -1 {
+            GetCaretPos(&mut pt);
+            ClientToScreen(edit, &mut pt);
+        }
+        input_menu(edit, pt);
+        return 0;
+    }
     if msg == WM_LBUTTONDOWN && GetWindowTextLengthW(edit) == 0 && !IME.get() {
         drag_search_bar(GetParent(edit), edit);
         return 0;
