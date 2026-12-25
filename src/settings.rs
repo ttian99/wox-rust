@@ -28,6 +28,17 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
 }
 thread_local! {static BOUND:Cell<bool>=const{Cell::new(false)};}
+thread_local! {static CLIP_BOUND:Cell<bool>=const{Cell::new(false)};}
+pub unsafe fn bind_clip(h: HWND) -> bool {
+    let ok = RegisterHotKey(h, 9, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_V as u32) != 0;
+    CLIP_BOUND.set(ok);
+    ok
+}
+pub unsafe fn unbind_clip(h: HWND) {
+    if CLIP_BOUND.replace(false) {
+        UnregisterHotKey(h, 9);
+    }
+}
 pub fn bound() -> bool {
     BOUND.get()
 }
@@ -85,7 +96,9 @@ const PAGES: [&[i32]; 9] = [
     ],
     &[86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 230, 231],
     &[130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 232],
-    &[23, 50, 150, 151, 208, 209, 210, 211, 233, 234],
+    &[
+        23, 50, 150, 151, 208, 209, 210, 211, 233, 234, 240, 241, 242, 243, 244, 245,
+    ],
     &[3, 51, 52, 53, 152, 153, 212, 213, 214, 235, 236],
 ];
 unsafe fn cycle_page(h: HWND, backward: bool) {
@@ -643,6 +656,8 @@ unsafe fn read(h: HWND) -> Result<Config, String> {
         hide_on_blur: checked(h, 191),
         footer: checked(h, 192),
         placement: SendDlgItemMessageW(h, 193, CB_GETCURSEL, 0, 0) as u8,
+        clip_exclude: text(h, 244).trim().into(),
+        clip_minutes: text(h, 242).trim().parse().unwrap_or(u32::MAX),
         clip_limit: text(h, 209).parse().unwrap_or_default(),
         startup: checked(h, 21),
         pinyin: checked(h, 22),
@@ -653,6 +668,8 @@ unsafe fn read(h: HWND) -> Result<Config, String> {
         calculator: checked(h, 28),
         links: checked(h, 29),
         clips: checked(h, 50),
+        clip_key: checked(h, 240),
+        clip_store: checked(h, 245) && checked(h, 50),
         plugins: text(h, 129),
         aliases: text(h, 39),
         templates: config::templates(&text(h, 30))?,
@@ -677,7 +694,12 @@ unsafe fn save(h: HWND) -> Result<(), String> {
         ));
     }
     let enabling = c.clips && !old.clips;
+    let want_key = c.clips && c.clip_key;
+    let register_key = want_key && !CLIP_BOUND.get();
     let result = (|| {
+        if register_key && !bind_clip(owner) {
+            return Err("Ctrl+Alt+V 已占用 / Shortcut unavailable".into());
+        }
         if enabling
             && windows_sys::Win32::System::DataExchange::AddClipboardFormatListener(owner) == 0
         {
@@ -692,9 +714,24 @@ unsafe fn save(h: HWND) -> Result<(), String> {
             }
             return Err(e);
         }
+        if old.clip_store
+            && !c.clip_store
+            && crate::clips::History::default()
+                .store(&crate::worker::home())
+                .is_err()
+        {
+            if c.startup != old.startup {
+                let _ = config::autostart(old.startup);
+            }
+            old.save(&crate::worker::home())?;
+            return Err("无法删除加密剪贴板 / Cannot remove clipboard file".into());
+        }
         Ok(())
     })();
     if result.is_err() {
+        if register_key {
+            unbind_clip(owner);
+        }
         if enabling {
             windows_sys::Win32::System::DataExchange::RemoveClipboardFormatListener(owner);
         }
@@ -707,6 +744,9 @@ unsafe fn save(h: HWND) -> Result<(), String> {
         unbind(owner);
         HOT.set(next);
         BOUND.set(true)
+    }
+    if !want_key {
+        unbind_clip(owner);
     }
     panel::apply(owner, c, checked(h, 23));
     DestroyWindow(h);
@@ -1946,17 +1986,39 @@ pub unsafe fn show(owner: HWND) {
     add(
         50,
         "BUTTON",
-        label(
-            "剪贴板历史（仅在内存中保留）",
-            "Clipboard history (in memory)",
-        ),
+        label("剪贴板历史", "Clipboard history"),
         24,
         186,
-        572,
+        270,
         32,
         3,
     );
     check(h, 50, c.clips);
+    add(
+        240,
+        "BUTTON",
+        label("快捷键 Ctrl+Alt+V", "Ctrl+Alt+V shortcut"),
+        310,
+        186,
+        275,
+        32,
+        3,
+    );
+    check(h, 240, c.clip_key);
+    add(
+        245,
+        "BUTTON",
+        label(
+            "本地加密保存 (DPAPI，关闭即删除)",
+            "Save encrypted on disk (DPAPI; off deletes data)",
+        ),
+        24,
+        352,
+        572,
+        32,
+        3,
+    );
+    check(h, 245, c.clip_store);
     add(
         51,
         "BUTTON",
@@ -2041,20 +2103,48 @@ pub unsafe fn show(owner: HWND) {
         0,
     );
     add(134, "BUTTON", label("删除", "Delete"), 492, 310, 104, 32, 0);
-    caption(
-        208,
-        label("剪贴板记录上限（1–100）", "Clipboard limit (1–100)"),
-        24,
-        274,
-        300,
-    );
+    caption(208, label("上限 (1–100)", "Limit (1–100)"), 24, 274, 135);
     add(
         209,
         "EDIT",
         &c.clip_limit.to_string(),
-        338,
+        165,
         270,
         90,
+        28,
+        WS_BORDER | 8192,
+    );
+    caption(
+        243,
+        label("排除程序 (分号分隔)", "Exclude EXEs (;)"),
+        24,
+        316,
+        209,
+    );
+    add(
+        244,
+        "EDIT",
+        &c.clip_exclude,
+        238,
+        312,
+        358,
+        28,
+        WS_BORDER | 128,
+    );
+    caption(
+        241,
+        label("过期分钟 (0 关闭)", "Expiry min (0 off)"),
+        289,
+        274,
+        190,
+    );
+    add(
+        242,
+        "EDIT",
+        &c.clip_minutes.to_string(),
+        490,
+        270,
+        106,
         28,
         WS_BORDER | 8192,
     );
@@ -2063,7 +2153,7 @@ pub unsafe fn show(owner: HWND) {
         "BUTTON",
         label("清空历史", "Clear history"),
         24,
-        344,
+        396,
         250,
         34,
         0,
@@ -2073,7 +2163,7 @@ pub unsafe fn show(owner: HWND) {
         "BUTTON",
         label("清空剪贴板记录", "Clear clipboard history"),
         304,
-        344,
+        396,
         250,
         34,
         0,
@@ -2126,7 +2216,7 @@ pub unsafe fn show(owner: HWND) {
         "BUTTON",
         label("清除学习排序", "Reset ranking"),
         24,
-        398,
+        442,
         250,
         34,
         0,
@@ -2139,7 +2229,7 @@ pub unsafe fn show(owner: HWND) {
             "Removes choices and usage counts only.",
         ),
         304,
-        398,
+        442,
         262,
         52,
         0,
@@ -2159,8 +2249,8 @@ pub unsafe fn show(owner: HWND) {
     caption(
         151,
         label(
-            "关闭剪贴板历史会清空内存中的记录。",
-            "Turning off clipboard history clears its in-memory entries.",
+            "默认仅内存保存。关闭历史会删除全部记录，置顶项不过期。",
+            "Memory only by default. Off clears all. Pins never expire.",
         ),
         24,
         230,
@@ -2409,6 +2499,20 @@ fn preferences_roundtrip() {
         SetDlgItemTextW(h, 66, w!("剪贴板"));
         assert_eq!(text(h, 61), text(h, 47));
         SetDlgItemTextW(h, 66, w!(""));
+        check(h, 50, true);
+        check(h, 240, true);
+        check(h, 245, true);
+        SetDlgItemTextW(h, 242, w!("30"));
+        SetDlgItemTextW(h, 244, w!("vault.exe"));
+        let clip = read(h).unwrap();
+        assert!(clip.clips && clip.clip_key && clip.clip_store);
+        assert_eq!(clip.clip_minutes, 30);
+        assert_eq!(clip.clip_exclude, "vault.exe");
+        check(h, 50, false);
+        check(h, 240, false);
+        check(h, 245, false);
+        SetDlgItemTextW(h, 242, w!("0"));
+        SetDlgItemTextW(h, 244, w!(""));
         SetDlgItemTextW(h, 209, w!("101"));
         assert!(read(h).is_err());
         SetDlgItemTextW(h, 209, w!("30"));

@@ -205,7 +205,53 @@ unsafe fn apply_opacity(h: HWND) {
         SetWindowLongW(h, GWL_EXSTYLE, (style & !WS_EX_LAYERED) as _);
     }
 }
+thread_local! {
+    static PASTE_TARGET:std::cell::Cell<(HWND,u32)>=const{std::cell::Cell::new((null_mut(),0))};
+}
+pub unsafe fn paste_target() -> Option<HWND> {
+    let (hwnd, pid) = PASTE_TARGET.get();
+    let mut current = 0;
+    GetWindowThreadProcessId(hwnd, &mut current);
+    (current != 0 && current == pid && pid != std::process::id()).then_some(hwnd)
+}
+pub unsafe fn paste_text(h: HWND, target: HWND) -> bool {
+    ShowWindow(h, SW_HIDE);
+    SetForegroundWindow(target);
+    if GetForegroundWindow() != target
+        || paste_target() != Some(target)
+        || [VK_MENU, VK_SHIFT, VK_LWIN, VK_RWIN]
+            .iter()
+            .any(|k| GetAsyncKeyState(*k as i32) < 0)
+    {
+        return false;
+    }
+    let held = GetAsyncKeyState(VK_CONTROL as i32) < 0;
+    let event = |key, flags| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: key,
+                dwFlags: flags,
+                ..zeroed()
+            },
+        },
+    };
+    let events = [
+        event(VK_CONTROL, 0),
+        event(VK_V, 0),
+        event(VK_V, KEYEVENTF_KEYUP),
+        event(VK_CONTROL, KEYEVENTF_KEYUP),
+    ];
+    let keys = if held { &events[1..3] } else { &events[..] };
+    SendInput(keys.len() as u32, keys.as_ptr(), size_of::<INPUT>() as i32) == keys.len() as u32
+}
 unsafe fn show(h: HWND) {
+    let previous = GetForegroundWindow();
+    if previous != h {
+        let mut pid = 0;
+        GetWindowThreadProcessId(previous, &mut pid);
+        PASTE_TARGET.set((previous, pid));
+    }
     KillTimer(h, 89);
     InvalidateRect(h, null(), 1);
     InvalidateRect(GetDlgItem(h, EDIT), null(), 1);
@@ -469,9 +515,18 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
             SendMessageW(h, WM_DISPLAYCHANGE, 0, 0);
             return 1;
         }
+        WM_TIMER if a == 92 => crate::panel::clip_expire(h),
         WM_TIMER if a == 88 => {
             if crate::settings::bound() || crate::settings::bind(h) {
                 KillTimer(h, 88);
+            }
+        }
+        WM_HOTKEY if a == 9 => {
+            if crate::panel::appearance(|c| c.clips && c.clip_key) {
+                crate::panel::back(h);
+                show(h);
+                SetWindowTextW(GetDlgItem(h, EDIT), w!(":clip "));
+                SendMessageW(GetDlgItem(h, EDIT), 0xb1, 6, -1);
             }
         }
         WM_HOTKEY => {
@@ -647,6 +702,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
             }
         }
         WM_DESTROY => {
+            crate::settings::unbind_clip(h);
             NATIVE_CORNERS.set(None);
             crate::panel::release_fonts();
             WTSUnRegisterSessionNotification(h);
@@ -834,7 +890,16 @@ pub fn run() {
             std::process::exit(4)
         }
         WTSRegisterSessionNotification(h, 0);
+        SetTimer(h, 92, 60000, None);
         let ok = crate::settings::bind(h);
+        if crate::panel::appearance(|c| c.clips && c.clip_key) && !crate::settings::bind_clip(h) {
+            MessageBoxW(
+                h,
+                w!("Ctrl+Alt+V 已占用，请使用 :clip / Use :clip instead"),
+                w!("Wox Rust"),
+                MB_OK | MB_ICONWARNING,
+            );
+        }
         if std::env::args().any(|a| a == "--smoke") {
             SendMessageW(h, WM_HOTKEY, 1, 0);
             SetWindowTextW(edit, w!("中文 test"));

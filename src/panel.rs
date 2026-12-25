@@ -160,6 +160,11 @@ impl Panel {
             return;
         }
         self.tools.clear();
+        if crate::core::arguments(&self.query.raw, ":clip").is_some()
+            && self.clips.expire(self.cfg.clip_minutes)
+        {
+            self.save_clips();
+        }
         let q = self.query.raw.trim();
         let rows = if let Some(term) = crate::core::arguments(q, ":plug") {
             if self.external.is_empty() {
@@ -477,10 +482,44 @@ impl Panel {
             .clamp(1, self.cfg.rows.min(self.work.map_or(usize::MAX, |w| w.2)))
     }
 }
+impl Panel {
+    fn save_clips(&mut self) {
+        if self.cfg.clip_store
+            && self.cfg.clips
+            && self.clips.store(&crate::worker::home()).is_err()
+        {
+            self.error = "剪贴板保存失败 / Clipboard storage failed".into();
+        }
+    }
+}
+pub unsafe fn clip_expire(h: HWND) {
+    let changed = PANEL.with_borrow_mut(|p| {
+        if !p.cfg.clips || !p.clips.expire(p.cfg.clip_minutes) {
+            return false;
+        }
+        p.save_clips();
+        let raw = p.overlay.as_ref().map_or(&p.query.raw, |o| &o.raw);
+        if crate::core::arguments(raw, ":clip").is_none() {
+            return false;
+        }
+        if p.overlay.is_none() {
+            p.search();
+        }
+        true
+    });
+    if changed && !back(h) {
+        refresh(h);
+    }
+}
 pub fn clip_update(h: HWND) {
     if PANEL.with_borrow(|p| p.cfg.clips) {
-        if let Some(text) = crate::clips::current(h) {
-            PANEL.with_borrow_mut(|p| p.clips.push_with_limit(text, p.cfg.clip_limit));
+        if let Some(text) =
+            crate::clips::current(h, &PANEL.with_borrow(|p| p.cfg.clip_exclude.clone()))
+        {
+            PANEL.with_borrow_mut(|p| {
+                p.clips.push_with_limit(text, p.cfg.clip_limit);
+                p.save_clips();
+            });
         }
     }
 }
@@ -499,6 +538,21 @@ pub unsafe fn init(h: HWND) {
         if p.cfg.clips && !p.clips.listen(h, true) {
             p.cfg.clips = false;
             p.error = "无法监听剪贴板".into();
+        }
+        if p.cfg.clips && p.cfg.clip_store {
+            match crate::clips::History::load(&dir) {
+                Ok(history) => {
+                    p.clips = history;
+                    p.clips.trim(p.cfg.clip_limit);
+                    if p.clips.expire(p.cfg.clip_minutes) {
+                        p.save_clips();
+                    }
+                }
+                Err(_) => {
+                    p.cfg.clip_store = false;
+                    p.error = "剪贴板解密失败，已暂停保存 / Decryption failed".into();
+                }
+            }
         }
         p.pinyin = p.cfg.pinyin;
         p.busy = true;
@@ -1564,11 +1618,81 @@ unsafe fn execute(h: HWND, a: Option<Action>) {
                 SendMessageW(GetDlgItem(h, 100), 0xb1, q.encode_utf16().count(), -1);
             }
         }
-        Some(Action::ClipEdit(text, remove)) => {
-            let ok = PANEL.with_borrow_mut(|p| p.clips.edit(&text, remove, p.cfg.clip_limit));
-            if !back(h) {
-                PANEL.with_borrow_mut(|p| p.search())
+        Some(Action::Preview(text)) => {
+            let text: std::sync::Arc<str> = text.into();
+            PANEL.with_borrow_mut(|p| {
+                let raw = p
+                    .overlay
+                    .take()
+                    .map_or_else(|| p.query.raw.clone(), |o| o.raw);
+                let width = ((p.cfg.width - 130) / p.cfg.font.max(1)).max(8) as usize;
+                let lines = crate::clips::preview(&text, width);
+                let n = lines.len();
+                let entries = lines
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, name)| App {
+                        name,
+                        id: format!(
+                            "{} / {n}   ·   Enter 复制全文 / Copy all   ·   Esc 返回",
+                            i + 1
+                        ),
+                        source: Source::File,
+                        alias: String::new(),
+                    })
+                    .collect();
+                p.overlay = Some(Overlay {
+                    raw,
+                    entries,
+                    files: vec![],
+                    selected: String::new(),
+                    actions: vec![Action::PreviewCopy(text); n],
+                });
+            });
+            input(h, "");
+        }
+        Some(Action::PreviewCopy(text)) => {
+            if clipboard(h, &text) {
+                back(h);
+                ShowWindow(h, SW_HIDE);
+            } else {
+                failure()
             }
+        }
+        Some(Action::Paste(text)) => {
+            if let Some(target) = crate::ui::paste_target()
+                && clipboard(h, &text)
+            {
+                back(h);
+                if !crate::ui::paste_text(h, target) {
+                    PANEL.with_borrow_mut(|p| {
+                        p.error = "已复制，请手动粘贴 / Copied, paste manually".into()
+                    });
+                    ShowWindow(h, SW_SHOW);
+                }
+            } else {
+                failure()
+            }
+        }
+        Some(Action::ClipEdit(text, remove)) => {
+            let pos = PANEL.with_borrow(|p| p.selected);
+            let ok = PANEL.with_borrow_mut(|p| {
+                let ok = p.clips.edit(&text, remove, p.cfg.clip_limit);
+                if ok {
+                    p.save_clips();
+                }
+                ok
+            });
+            if !back(h) {
+                PANEL.with_borrow_mut(|p| {
+                    p.search();
+                    if remove {
+                        p.selected = pos.min(p.hits.len().saturating_sub(1));
+                        p.top = p.selected.saturating_sub(p.rows().saturating_sub(1));
+                    }
+                })
+            }
+            refresh(h);
             if !ok {
                 PANEL.with_borrow_mut(|p| p.error = "收藏已满或记录已变化 / Full or expired".into())
             }
@@ -1850,6 +1974,25 @@ fn quick_keys() {
 }
 pub unsafe fn key(h: HWND, key: u16, alt: bool) -> bool {
     let shift = GetKeyState(VK_SHIFT as i32) < 0;
+    if (key == VK_RETURN && GetKeyState(VK_CONTROL as i32) < 0 || key == VK_F3)
+        && !alt
+        && !shift
+        && let Some(Action::Text(text)) = PANEL.with_borrow(|p| {
+            (p.overlay.is_none() && crate::core::arguments(&p.query.raw, ":clip").is_some())
+                .then(|| p.action(p.selected))
+                .flatten()
+        })
+    {
+        execute(
+            h,
+            Some(if key == VK_F3 {
+                Action::Preview(text)
+            } else {
+                Action::Paste(text)
+            }),
+        );
+        return true;
+    }
     if !alt && (key == VK_APPS || (shift && key == VK_F10)) {
         menu(h, None);
         return true;
@@ -1932,6 +2075,7 @@ pub unsafe fn key(h: HWND, key: u16, alt: bool) -> bool {
     {
         PANEL.with_borrow_mut(|p| {
             p.clips = Default::default();
+            p.save_clips();
             p.search()
         });
         refresh(h);
@@ -2244,14 +2388,16 @@ pub unsafe fn menu(h: HWND, mouse: Option<isize>) {
                 return None;
             };
             let label = if p.clips.starred(&s) {
-                "取消收藏 / Unstar"
+                "取消置顶 / Unpin"
             } else {
-                "收藏 / Star"
+                "置顶 / Pin"
             };
             let entries = [
                 "复制 / Copy",
                 &format!("{label}    Ctrl+D"),
                 "删除 / Delete    Ctrl+Delete",
+                "纯文本粘贴 / Paste text    Ctrl+Enter",
+                "预览全文 / Preview    F3",
             ]
             .into_iter()
             .map(|name| App {
@@ -2269,7 +2415,9 @@ pub unsafe fn menu(h: HWND, mouse: Option<isize>) {
                 actions: vec![
                     Action::Text(s.clone()),
                     Action::ClipEdit(s.clone(), false),
-                    Action::ClipEdit(s, true),
+                    Action::ClipEdit(s.clone(), true),
+                    Action::Paste(s.clone()),
+                    Action::Preview(s),
                 ],
             });
         }
@@ -2724,6 +2872,24 @@ fn history_and_pin() {
             assert!(matches!(p.action(0), Some(Action::RunArgs(_))))
         });
         assert!(back(h));
+        PANEL.with_borrow_mut(|p| {
+            p.cfg.clips = true;
+            p.clips.push("Hello\n世界".into());
+        });
+        input(h, ":clip 世界 hello");
+        menu(h, None);
+        let preview = PANEL.with_borrow(|p| p.action(4));
+        assert!(matches!(preview, Some(Action::Preview(_))));
+        execute(h, preview);
+        PANEL.with_borrow(|p| {
+            assert_eq!(p.hits.len(), 2);
+            assert!(!p.pending);
+            assert!(matches!(p.action(1),Some(Action::PreviewCopy(raw)) if &*raw=="Hello\n世界"));
+        });
+        assert!(back(h));
+        assert!(key(h, VK_F8, false));
+        PANEL.with_borrow(|p| assert!(matches!(p.action(0), Some(Action::Ignore))));
+        input(h, "example");
         PANEL.with_borrow(|p| {
             assert_eq!(p.query.raw, "example");
             assert_eq!(p.records.recent, ["second", "first"])
@@ -2800,7 +2966,15 @@ pub fn rebuild_index() {
 pub fn clear_history(clipboard: bool, ranking: bool) {
     PANEL.with_borrow_mut(|p| {
         if clipboard {
-            p.clips = Default::default()
+            p.clips = Default::default();
+            p.save_clips();
+            let raw = p.overlay.as_ref().map_or(&p.query.raw, |o| &o.raw);
+            if crate::core::arguments(raw, ":clip").is_some() {
+                p.overlay = None;
+                p.tools.clear();
+                p.hits.clear();
+                p.rows_data.clear();
+            }
         } else if ranking {
             p.records.clear_ranking()
         } else {
@@ -2820,7 +2994,9 @@ pub unsafe fn apply(h: HWND, c: crate::config::Config, logging: bool) {
             p.clips.listen(h, false);
         }
         p.clips.trim(c.clip_limit);
+        p.clips.expire(c.clip_minutes);
         p.cfg = c;
+        p.save_clips();
         p.overlay = None;
         if logging == p.records.disabled {
             p.records.toggle()

@@ -18,6 +18,8 @@ pub struct Config {
     pub footer: bool,
     pub placement: u8,
     pub clip_limit: usize,
+    pub clip_minutes: u32,
+    pub clip_exclude: String,
     pub rows: usize,
     pub pinyin: bool,
     pub mode: u8,
@@ -29,6 +31,8 @@ pub struct Config {
     pub links: bool,
     pub index: crate::catalog::Rules,
     pub clips: bool,
+    pub clip_key: bool,
+    pub clip_store: bool,
     pub plugins: String,
     pub aliases: String,
     pub templates: BTreeMap<String, String>,
@@ -52,6 +56,8 @@ impl Default for Config {
             footer: true,
             placement: 0,
             clip_limit: 30,
+            clip_minutes: 0,
+            clip_exclude: String::new(),
             rows: 6,
             pinyin: false,
             mode: 0,
@@ -63,6 +69,8 @@ impl Default for Config {
             links: true,
             index: Default::default(),
             clips: false,
+            clip_key: false,
+            clip_store: false,
             plugins: String::new(),
             aliases: String::new(),
             templates: BTreeMap::from([
@@ -137,6 +145,22 @@ impl Config {
         crate::themes::parse(&self.colors)?;
         if !(0..=16).contains(&self.radius) {
             return Err("圆角范围 / Radius 0–16".into());
+        }
+        if self
+            .clip_exclude
+            .split([';', '；'])
+            .map(str::trim)
+            .any(|name| name.contains(['/', '\\', '*', '?', '\r', '\n']))
+        {
+            return Err(
+                "请输入程序文件名，如 KeePass.exe;vault.exe / Use executable names only".into(),
+            );
+        }
+        if self.clips && self.clip_key && hotkey(&self.hotkey) == hotkey("Ctrl+Alt+V") {
+            return Err("剪贴板快捷键与唤起键冲突 / Shortcut conflict".into());
+        }
+        if self.clip_minutes > 525600 {
+            return Err("剪贴板过期时间 0–525600 分钟 / Invalid expiry".into());
         }
         if self.placement > 2 || !(1..=100).contains(&self.clip_limit) {
             return Err(
