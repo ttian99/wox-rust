@@ -359,6 +359,18 @@ impl Panel {
         self.files = result.unwrap_or_default();
         self.search()
     }
+    fn divider(&self) -> i32 {
+        if self.hits.is_empty()
+            && self.error.is_empty()
+            && self.overlay.is_none()
+            && !self.busy
+            && self.query.raw.trim().is_empty()
+        {
+            54
+        } else {
+            63 + 50 * self.rows() as i32
+        }
+    }
     fn rows(&self) -> usize {
         self.hits
             .len()
@@ -395,8 +407,22 @@ pub unsafe fn init(h: HWND) {
         }));
     })
 }
+const FOOTER: i32 = 23;
 fn capacity(space: i32, dpi: i32) -> usize {
-    ((space * 96 / dpi.max(1) - 96) / 50).max(1) as usize
+    ((space * 96 / dpi.max(1) - 63 - FOOTER) / 50).max(1) as usize
+}
+#[test]
+fn compact_idle_panel() {
+    let mut p = Panel::default();
+    assert_eq!(p.divider() + FOOTER, 77);
+    p.busy = true;
+    assert_eq!(p.divider() + FOOTER, 136);
+    p.busy = false;
+    p.error = "error".into();
+    assert_eq!(p.divider(), 113);
+    p.error.clear();
+    p.query.update("missing", &[]);
+    assert_eq!(p.divider(), 113);
 }
 pub fn work_area(top: i32, bottom: i32, dpi: i32) {
     PANEL.with_borrow_mut(|p| {
@@ -429,10 +455,14 @@ fn compact_screen() {
 }
 pub unsafe fn height(d: i32) -> i32 {
     PANEL.with_borrow(|p| {
-        ((96 + 50 * p.rows() as i32) * d / 96).min(p.work.map_or(i32::MAX, |w| w.1 - w.0))
+        ((p.divider() + FOOTER) * d / 96).min(p.work.map_or(i32::MAX, |w| w.1 - w.0))
     })
 }
 unsafe fn refresh(h: HWND) {
+    let edit = GetDlgItem(h, 100);
+    if !edit.is_null() && GetWindowTextLengthW(edit) == 0 {
+        InvalidateRect(edit, std::ptr::null(), 1);
+    }
     let mut rect = zeroed();
     GetWindowRect(h, &mut rect);
     let size = height(GetDpiForWindow(h) as i32);
@@ -836,6 +866,34 @@ pub(crate) unsafe fn pill(dc: HDC, r: RECT, radius: i32, color: u32) {
     SelectObject(dc, pen);
     SelectObject(dc, old);
 }
+pub unsafe fn paint_placeholder(edit: HWND, dc: HDC) {
+    PANEL.with_borrow(|p| {
+        if p.overlay.is_some() {
+            return;
+        }
+        let hint = if p.cfg.english {
+            format!("Search {} apps, files and commands", p.idx.apps.len())
+        } else {
+            format!("搜索 {} 个程序、文件或快捷命令", p.idx.apps.len())
+        };
+        let mut rect = zeroed();
+        GetClientRect(edit, &mut rect);
+        let dpi = GetDpiForWindow(edit) as i32;
+        rect.left = 4 * dpi / 96;
+        rect.bottom = (p.cfg.font + 14) * dpi / 96;
+        let saved = SaveDC(dc);
+        SetBkMode(dc, TRANSPARENT as _);
+        line(
+            dc,
+            rect,
+            16 * dpi / 96,
+            crate::ui::colors().muted,
+            &hint,
+            &[],
+        );
+        RestoreDC(dc, saved);
+    });
+}
 pub unsafe fn paint(h: HWND, dc: HDC) {
     let mut rc: RECT = zeroed();
     GetClientRect(h, &mut rc);
@@ -859,9 +917,12 @@ pub unsafe fn paint(h: HWND, dc: HDC) {
         SelectObject(dc, brush);
         SelectObject(dc, previous);
         DeleteObject(pen);
-        let footer = 60 + 50 * p.rows() as i32;
+        let footer = p.divider();
         SetDCBrushColor(dc, colors.edge);
-        for pos in [54, footer + 3] {
+        for pos in [54, footer]
+            .into_iter()
+            .take(if footer == 54 { 1 } else { 2 })
+        {
             FillRect(
                 dc,
                 &RECT {
@@ -903,9 +964,9 @@ pub unsafe fn paint(h: HWND, dc: HDC) {
             dc,
             RECT {
                 right: rc.right - scale(if p.hits.len() > 1 { 96 } else { 20 }),
-                ..box_at(22, footer + 4, footer + 36)
+                ..box_at(22, footer + 1, footer + FOOTER)
             },
-            scale(13),
+            scale(11),
             colors.muted,
             hint,
             &[],
@@ -916,13 +977,16 @@ pub unsafe fn paint(h: HWND, dc: HDC) {
                 dc,
                 RECT {
                     left: rc.right - scale(82),
-                    ..box_at(0, footer + 4, footer + 36)
+                    ..box_at(0, footer + 1, footer + FOOTER)
                 },
-                scale(13),
+                scale(11),
                 colors.muted,
                 &count,
                 &[],
             );
+        }
+        if footer == 54 {
+            return;
         }
         if !p.error.is_empty() || p.hits.is_empty() {
             let note = if !p.error.is_empty() {
@@ -931,12 +995,6 @@ pub unsafe fn paint(h: HWND, dc: HDC) {
                 "无匹配记录 / No entries".into()
             } else if p.busy {
                 "正在索引 / Indexing…".into()
-            } else if p.query.raw.trim().is_empty() {
-                if p.cfg.english {
-                    format!("Search {} apps, files and commands", p.idx.apps.len())
-                } else {
-                    format!("搜索 {} 个程序、文件或快捷命令", p.idx.apps.len())
-                }
             } else if p.pending {
                 "正在搜索 / Searching…".into()
             } else if p.offline {

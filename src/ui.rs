@@ -227,8 +227,20 @@ unsafe fn paint_buffered(h: HWND, target: HDC) {
         DeleteDC(mem);
     }
 }
+unsafe fn drag_search_bar(h: HWND, edit: HWND) {
+    SetFocus(edit);
+    let mut pt = zeroed();
+    if GetCursorPos(&mut pt) != 0 && DragDetect(h, pt) != 0 {
+        let coords = pt.x as u16 as isize | ((pt.y as u16 as isize) << 16);
+        SendMessageW(h, WM_NCLBUTTONDOWN, HTCAPTION as usize, coords);
+    }
+}
+
 unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
     match m {
+        WM_LBUTTONDOWN if (b >> 16) as i16 as i32 * 96 < 60 * GetDpiForWindow(h) as i32 => {
+            drag_search_bar(h, GetDlgItem(h, EDIT));
+        }
         WM_SHOWWINDOW if a == 0 => crate::panel::cancel(h),
         WM_CLIPBOARDUPDATE => crate::panel::clip_update(h),
         WM_MOUSEMOVE => crate::panel::pointer(h, b),
@@ -384,10 +396,27 @@ unsafe extern "system" fn input_proc(
     _: usize,
     _: usize,
 ) -> isize {
+    if msg == WM_LBUTTONDOWN && GetWindowTextLengthW(edit) == 0 && !IME.get() {
+        drag_search_bar(GetParent(edit), edit);
+        return 0;
+    }
     if msg == WM_IME_STARTCOMPOSITION {
         IME.set(true);
+        if GetWindowTextLengthW(edit) == 0 {
+            InvalidateRect(edit, null(), 1);
+            UpdateWindow(edit);
+        }
     }
     let result = DefSubclassProc(edit, msg, a, b);
+    if matches!(msg, WM_PAINT | WM_PRINTCLIENT) && !IME.get() && GetWindowTextLengthW(edit) == 0 {
+        let dc = if a == 0 { GetDC(edit) } else { a as HDC };
+        if !dc.is_null() {
+            crate::panel::paint_placeholder(edit, dc);
+            if a == 0 {
+                ReleaseDC(edit, dc);
+            }
+        }
+    }
     if matches!(msg, WM_IME_ENDCOMPOSITION | WM_KILLFOCUS | WM_NCDESTROY)
         && IME.replace(false)
         && msg != WM_NCDESTROY
