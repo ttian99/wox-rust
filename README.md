@@ -1,6 +1,6 @@
 # Wox Rust
 
-**[下载 v1.1.0](https://github.com/ttian99/wox-rust/releases/tag/v1.1.0)** · Windows x64 · 解压后约 2.69 MiB · [更新日志](CHANGELOG.md) · [MIT](LICENSE)
+**[下载 v1.2.0](https://github.com/ttian99/wox-rust/releases/tag/v1.2.0)** · Windows x64 · 解压后约 2.73 MiB · [更新日志](CHANGELOG.md) · [MIT](LICENSE)
 
 Windows x64 上的轻量启动器，使用 Rust 和原生 Win32 界面实现。按 **Ctrl + Alt + Space** 唤起搜索框，输入程序名、拼音或文件名，回车打开。输入中文冒号 `：` 或英文冒号 `:` 可以浏览全部快捷入口。
 
@@ -13,24 +13,22 @@ Windows x64 上的轻量启动器，使用 Rust 和原生 Win32 界面实现。�
 
 ## 下载与升级
 
-| 下载 v1.1.0 | 启动方法 | 校验文件 |
+| 下载 v1.2.0 | 启动方法 | 校验文件 |
 | --- | --- | --- |
-| [ZIP 免安装版](https://github.com/ttian99/wox-rust/releases/download/v1.1.0/WoxRust-1.1.0-windows-x64.zip) | 完整解压到固定目录，运行 `wox-rust.exe`。 | [ZIP SHA-256](https://github.com/ttian99/wox-rust/releases/download/v1.1.0/WoxRust-1.1.0-windows-x64.zip.sha256) |
-| [MSI 安装版](https://github.com/ttian99/wox-rust/releases/download/v1.1.0/WoxRust-1.1.0-windows-x64.msi) | 安装到当前用户目录，从开始菜单打开 **Wox Rust**。 | [MSI SHA-256](https://github.com/ttian99/wox-rust/releases/download/v1.1.0/WoxRust-1.1.0-windows-x64.msi.sha256) |
+| [ZIP 免安装版](https://github.com/ttian99/wox-rust/releases/download/v1.2.0/WoxRust-1.2.0-windows-x64.zip) | 完整解压到固定目录，运行 `wox-rust.exe`。 | [ZIP SHA-256](https://github.com/ttian99/wox-rust/releases/download/v1.2.0/WoxRust-1.2.0-windows-x64.zip.sha256) |
+| [MSI 安装版](https://github.com/ttian99/wox-rust/releases/download/v1.2.0/WoxRust-1.2.0-windows-x64.msi) | 安装到当前用户目录，从开始菜单打开 **Wox Rust**。 | [MSI SHA-256](https://github.com/ttian99/wox-rust/releases/download/v1.2.0/WoxRust-1.2.0-windows-x64.msi.sha256) |
 
 **升级前**请退出托盘中的旧实例，并备份 `%LOCALAPPDATA%\WoxRust`。两个版本共用这份数据。ZIP 用户建议解压到新目录，避免残留文件。GitHub 的 **Source code** 压缩包需自行编译。
 
 程序和安装包未签名。可在下载目录执行以下命令，将结果与对应的校验文件比较。
 
 ```powershell
-Get-FileHash .\WoxRust-1.1.0-windows-x64.zip -Algorithm SHA256
+Get-FileHash .\WoxRust-1.2.0-windows-x64.zip -Algorithm SHA256
 ```
 
 首次启动默认显示搜索框，支持拖动空白搜索栏和右键编辑。按 **Ctrl + Alt + Space** 唤起，右键点击搜索框，选择 **设置**。需要拼音搜索时按 **F2** 开启。文件混搜需要另行运行 [Everything](https://www.voidtools.com/) 并将 x64 SDK 的 `Everything64.dll` 放在程序旁边。程序搜索、计算和目录导航可以独立使用。
 
-## v1.2.0 发布候选版
-
-上方下载链接指向已发布的稳定版。以下功能已进入本地 v1.2.0 候选版。
+## v1.2.0 新功能
 
 **找程序**　按 F2 开启拼音后试试 `微xin`、`wei信`。英文名称支持轻量拼写纠错，例如 `chorme`。右键可以按关键词置顶或隐藏结果，输入 `:hidden` 恢复。关闭记录后暂停个性化排序。
 
@@ -75,7 +73,7 @@ Get-FileHash .\WoxRust-1.1.0-windows-x64.zip -Algorithm SHA256
 - **外观** 可分别调整标题与路径字号、圆角和透明度。试试自定义颜色 `#142036 #FFFFFF #7CCBFF`，也可以将配色和窗口参数导出成 `.theme.json` 分享。
 - **设置搜索** 输入关键词后按回车定位，按 **F3** 查找下一项，按 **Ctrl + S** 保存。
 
-![v1.1.0 外观设置与配色预览](docs/images/appearance.png)
+![外观设置与配色预览](docs/images/appearance.png)
 
 ## 从源码运行
 

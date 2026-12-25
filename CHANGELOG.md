@@ -1,6 +1,8 @@
 # 更新日志
 
-## v1.2.0（发布候选版）
+## [v1.2.0](https://github.com/ttian99/wox-rust/releases/tag/v1.2.0)
+
+**Windows x64** · [ZIP 免安装版](https://github.com/ttian99/wox-rust/releases/download/v1.2.0/WoxRust-1.2.0-windows-x64.zip) · [MSI 安装版](https://github.com/ttian99/wox-rust/releases/download/v1.2.0/WoxRust-1.2.0-windows-x64.msi) · [完整变更](https://github.com/ttian99/wox-rust/compare/v1.1.0...v1.2.0)
 
 - 程序搜索支持汉字拼音混输、多词匹配及英文拼写容错。可按关键词置顶、隐藏与恢复结果，按启动频次、最近使用顺序和本地选择调整排序。
 - 同一程序的普通快捷方式和文件结果合并。带参数或指定工作目录的快捷方式单独保留。
