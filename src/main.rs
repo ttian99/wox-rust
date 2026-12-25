@@ -13,6 +13,7 @@ mod text_tools;
 mod themes;
 mod ui;
 mod units;
+mod update;
 fn main() {
     let option = std::env::args().nth(1);
     let code = match option.as_deref() {

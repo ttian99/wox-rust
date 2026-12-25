@@ -103,7 +103,7 @@ const PAGES: [&[i32]; 9] = [
     &[
         23, 50, 150, 151, 208, 209, 210, 211, 233, 234, 240, 241, 242, 243, 244, 245,
     ],
-    &[3, 51, 52, 53, 152, 153, 212, 213, 214, 235, 236],
+    &[3, 51, 52, 53, 152, 153, 212, 213, 214, 235, 236, 260, 261],
 ];
 unsafe fn cycle_page(h: HWND, backward: bool) {
     let n = PAGES.len();
@@ -464,11 +464,59 @@ unsafe fn check_dirs(h: HWND) {
         let _ = tx.send(invalid);
     });
 }
+thread_local! { static APPLY_PENDING:Cell<bool>=const{Cell::new(false)}; }
+unsafe fn update_action(h: HWND) -> Result<(), String> {
+    use crate::update::{self, State};
+    match update::state() {
+        State::Ready(info, file) => {
+            if dirty(h) {
+                return Err("请先保存设置 / Save settings first".into());
+            }
+            let prompt = format!(
+                "退出并安装 v{} ({})？\nZIP 将备份并替换程序文件，MSI 将打开安装向导。请先备份个人数据。\nExit and install the verified update?",
+                info.version,
+                update::kind().to_uppercase()
+            );
+            if MessageBoxW(
+                h,
+                wide(&prompt).as_ptr(),
+                w!("Wox Rust"),
+                MB_YESNO | MB_DEFBUTTON2,
+            ) == IDYES
+            {
+                EnableWindow(h, 0);
+                APPLY_PENDING.set(true);
+                update::apply(info, file);
+            }
+        }
+        State::Available(info) => {
+            let msg = format!(
+                "Wox Rust v{} · {} · {:.2} MiB\n\n{}\n\n是 / Yes — 下载并验证 / Download\n否 / No — 跳过此版本 / Skip\n取消 / Cancel — 稍后决定 / Later",
+                info.version,
+                update::kind().to_uppercase(),
+                info.size as f64 / 1048576.,
+                info.notes
+            );
+            match MessageBoxW(
+                h,
+                wide(&msg).as_ptr(),
+                w!("版本更新 / Release notes"),
+                MB_YESNOCANCEL | MB_DEFBUTTON3,
+            ) {
+                IDYES => update::download(info),
+                IDNO => update::skip(&info.version)?,
+                _ => (),
+            }
+        }
+        _ => update::check(None),
+    }
+    diagnostics(h, false);
+    Ok(())
+}
 unsafe fn diagnostics(h: HWND, details: bool) {
     let en = panel::appearance(|c| c.english);
     let state = panel::source_status(en);
-    let sdk = std::env::current_exe().is_ok_and(|p| p.with_file_name("Everything64.dll").is_file());
-    let log = std::fs::metadata(crate::worker::home().join("crash.log")).map_or(0, |m| m.len());
+
     let status = |ok| match (ok, en) {
         (true, true) => "OK",
         (true, false) => "正常",
@@ -480,10 +528,41 @@ unsafe fn diagnostics(h: HWND, details: bool) {
         std::env::consts::ARCH,
         GetDpiForWindow(h)
     );
-    if text(h, 235) != basic {
-        SetDlgItemTextW(h, 235, wide(&basic).as_ptr());
+    use crate::update::State;
+    let update = crate::update::state();
+    let action = if matches!(update, State::Ready(..)) {
+        "安装 / Install"
+    } else if matches!(update, State::Available(_)) {
+        "更新详情 / Details"
+    } else if en {
+        "Check updates"
+    } else {
+        "检查更新"
+    };
+    if text(h, 260) != action {
+        SetDlgItemTextW(h, 260, wide(action).as_ptr());
+    }
+    EnableWindow(
+        GetDlgItem(h, 260),
+        (!matches!(update, State::Checking | State::Downloading(_))) as i32,
+    );
+    let display = match update {
+        State::Idle => basic.clone(),
+        State::Preparing | State::Exit => "安装前复核 / Verifying…".into(),
+        State::Downloading(n) => format!("下载并验证 / Download & verify   {n}%"),
+        State::Ready(info, _) => format!("v{} 已验证 / Verified", info.version),
+        State::Checking => "正在检查 GitHub Releases… / Checking…".into(),
+        State::Current => "已是最新版本 / Up to date".into(),
+        State::Available(info) => format!("发现新版本 / Available  v{}", info.version),
+        State::Error(msg) => msg,
+    };
+    if text(h, 235) != display {
+        SetDlgItemTextW(h, 235, wide(&display).as_ptr());
     }
     if details {
+        let sdk =
+            std::env::current_exe().is_ok_and(|p| p.with_file_name("Everything64.dll").is_file());
+        let log = std::fs::metadata(crate::worker::home().join("crash.log")).map_or(0, |m| m.len());
         let info = format!(
             "Wox Rust v{}\r\n{basic}\r\nHotkey: {}\r\nEverything64.dll: {}\r\ncrash.log: {log} bytes\r\nConfig schema: {}",
             env!("CARGO_PKG_VERSION"),
@@ -754,6 +833,7 @@ unsafe fn read(h: HWND) -> Result<Config, String> {
         clips: checked(h, 50),
         clip_key: checked(h, 240),
         clip_store: checked(h, 245) && checked(h, 50),
+        check_updates: checked(h, 261),
         plugins: text(h, 129),
         plugin_hashes: panel::appearance(|c| c.plugin_hashes.clone()),
         aliases: text(h, 39),
@@ -1097,10 +1177,26 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
             GetStockObject(DC_BRUSH) as _
         }
         WM_TIMER if a == 1 => {
+            match crate::update::state() {
+                crate::update::State::Exit => {
+                    let owner = GetWindow(h, GW_OWNER);
+                    DestroyWindow(h);
+                    DestroyWindow(owner);
+                    return 0;
+                }
+                crate::update::State::Preparing => return 0,
+                crate::update::State::Error(_) if APPLY_PENDING.replace(false) => {
+                    EnableWindow(h, 1);
+                }
+                _ => (),
+            }
             if poll_install(h) {
                 return 0;
             }
             checked_dirs(h);
+            if GetWindowLongPtrW(GetDlgItem(h, 48), GWLP_USERDATA) != 0 {
+                diagnostics(h, false);
+            }
             if GetWindowLongPtrW(GetDlgItem(h, 46), GWLP_USERDATA) != 0 {
                 plugin_status(h);
             }
@@ -1250,6 +1346,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
                     editor.filter(h);
                     Ok(())
                 }
+                260 => update_action(h),
                 236 => {
                     diagnostics(h, true);
                     Ok(())
@@ -2379,12 +2476,33 @@ pub unsafe fn show(owner: HWND) {
     );
     add(235, "STATIC", "", 24, 202, 572, 54, 0);
     add(
+        261,
+        "BUTTON",
+        label("启动时检查更新", "Check on launch"),
+        382,
+        262,
+        202,
+        32,
+        3,
+    );
+    check(h, 261, c.check_updates);
+    add(
+        260,
+        "BUTTON",
+        label("检查更新", "Check updates"),
+        216,
+        262,
+        156,
+        32,
+        0,
+    );
+    add(
         236,
         "BUTTON",
         label("查看诊断信息", "Diagnostics"),
         24,
         262,
-        200,
+        180,
         32,
         0,
     );
@@ -2401,7 +2519,11 @@ pub unsafe fn show(owner: HWND) {
     );
     caption(
         152,
-        concat!("Wox Rust    ", env!("CARGO_PKG_VERSION")),
+        &format!(
+            "Wox Rust    v{}   ·   Windows x64   ·   {}",
+            crate::update::CURRENT,
+            crate::update::kind().to_uppercase()
+        ),
         24,
         90,
         560,
@@ -2503,6 +2625,10 @@ fn filtered_editor_and_small_screen() {
         show(null_mut());
         let h = WINDOW.get();
         assert!(!dirty(h));
+        assert!(!checked(h, 261));
+        check(h, 261, true);
+        assert!(read(h).unwrap().check_updates);
+        check(h, 261, false);
         page(h, 43);
         SetDlgItemTextW(h, 229, w!("WIKI"));
         assert_eq!(SendDlgItemMessageW(h, 110, LB_GETCOUNT, 0, 0), 1);

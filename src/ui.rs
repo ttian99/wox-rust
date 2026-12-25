@@ -540,6 +540,23 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
                 crate::panel::changed(h)
             }
         }
+        n if n == WM_APP + 15 => {
+            let mut data: NOTIFYICONDATAW = zeroed();
+            data.cbSize = size_of::<NOTIFYICONDATAW>() as _;
+            data.hWnd = h;
+            data.uID = 1;
+            data.uFlags = NIF_INFO;
+            for (slot, ch) in data.szInfoTitle.iter_mut().zip("Wox Rust".encode_utf16()) {
+                *slot = ch
+            }
+            for (slot, ch) in data.szInfo.iter_mut().zip(
+                "发现新版本，请打开设置 → 关于与配置 / Update available in Settings → About"
+                    .encode_utf16(),
+            ) {
+                *slot = ch
+            }
+            Shell_NotifyIconW(NIM_MODIFY, &data);
+        }
         n if n == WM_APP + 3 => crate::settings::show(h),
         WM_WTSSESSION_CHANGE if a == 7 => {
             ShowWindow(h, SW_HIDE);
@@ -979,6 +996,11 @@ pub fn run() {
                 w!("Wox Rust"),
                 MB_OK,
             );
+        }
+        if crate::panel::appearance(|cfg| cfg.check_updates)
+            && !std::env::args().any(|arg| arg == "--verify-window")
+        {
+            crate::update::check(Some(h as usize));
         }
         if crate::panel::appearance(|cfg| cfg.show_on_start) {
             show(h);

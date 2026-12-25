@@ -1,0 +1,100 @@
+name: Windows build and release
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare locked dependencies and verified SDK
+        shell: pwsh
+        run: |
+          rustup component add rustfmt clippy
+          cargo fetch --locked --target x86_64-pc-windows-msvc
+          New-Item -ItemType Directory -Force target | Out-Null
+          Invoke-WebRequest https://www.voidtools.com/Everything-SDK.zip -OutFile target/sdk.zip
+          if ((Get-FileHash target/sdk.zip).Hash -ne 'F5716D9513CCE6B462B5170A0A2E7E081E191D9BCAC6774F5DECC061497DF443') { throw 'SDK archive changed' }
+          Expand-Archive target/sdk.zip target/sdk
+      - run: cargo fmt --check
+      - run: cargo clippy --offline --locked --all-targets -- -D warnings
+      - run: cargo test --offline --locked -- --test-threads=1
+      - run: cargo build --offline --locked --example echo
+      - run: cargo test --locked --offline example_roundtrip -- --ignored
+      - run: pwsh -NoProfile -File scripts/test-update.ps1
+      - run: pwsh -NoProfile -File scripts/release.ps1
+      - name: Exercise portable upgrade and rollback
+        shell: pwsh
+        run: |
+          $base=(Get-Item target/package/*.zip).FullName -replace '\.zip$',''
+          ./scripts/test-portable-update.ps1 -Base $base
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64
+          if-no-files-found: error
+          path: |
+            target/package/*.zip
+            target/package/*.msi
+            target/package/*.sha256
+
+  draft:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: windows-2022
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-x64
+          path: target/package
+      - name: Require matching stable tag and build example plugins
+        shell: pwsh
+        run: |
+          $version = (cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
+          if ($env:GITHUB_REF_NAME -cne "v$version" -or $version -notmatch '^\d+\.\d+\.\d+$') { throw 'Version/tag mismatch' }
+          cargo fetch --locked --target x86_64-pc-windows-msvc
+          ./examples/plugins/build.ps1
+          ./examples/plugins/build.ps1 -Count
+          python -m pip install pyinstaller==6.22.3
+          if ($LASTEXITCODE) { throw 'PyInstaller unavailable' }
+          ./examples/plugins/build.ps1 -Python
+          cargo test --locked --offline python_zip -- --ignored
+      - name: Sign only the matching tag
+        env:
+          WOX_SIGNING_PKCS8: ${{ secrets.WOX_SIGNING_PKCS8 }}
+        shell: pwsh
+        run: |
+          if (!$env:WOX_SIGNING_PKCS8) { throw 'Signing key required for draft' }
+          $version=$env:GITHUB_REF_NAME.Substring(1)
+          ./scripts/sign-release.ps1 -Base "target/package/WoxRust-$version-windows-x64"
+      - name: Create draft only
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $version=$env:GITHUB_REF_NAME.Substring(1)
+          $base="target/package/WoxRust-$version-windows-x64"
+          $files=@('zip','msi','zip.sha256','msi.sha256','zip.sig','msi.sig') | ForEach-Object { (Get-Item "$base.$_").FullName }
+          $plugins=@(Get-ChildItem target/plugin-examples/*/*.zip)
+          if ($plugins.Count -ne 3) { throw 'Missing sample plugins' }
+          $files += $plugins.FullName
+          $notes=((Get-Content CHANGELOG.md -Raw) -split '(?m)^## ')[1] -replace '^[^\n]+\n',''
+          $notes += "`n`n### Plugin SHA-256`n"
+          foreach ($file in $plugins) { $notes += "`n- $($file.Name)  $((Get-FileHash $file.FullName).Hash)" }
+          Set-Content target/notes.md $notes -Encoding utf8
+          gh release create $env:GITHUB_REF_NAME --verify-tag --draft --title "Wox Rust $env:GITHUB_REF_NAME" --notes-file target/notes.md @files

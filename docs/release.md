@@ -12,7 +12,7 @@
 
 两种方式共用 %LOCALAPPDATA%\WoxRust，包含设置、历史数据库、索引和日志。ZIP 仅免安装，不隔离个人数据。关闭旧版后备份整个数据目录。若移动程序，先在旧版关闭开机启动，再在新版启用。MSI 不主动修改用户偏好，不删除个人数据。回退前应退出程序、卸载安装版并恢复备份。配置文件格式与数据库版本继续使用 1，旧版的可选字段由默认值补齐。遇到较新的数据库版本会暂停记录，避免修改原库。
 
-本地构建未签名，无自动更新。分发时提供同一次构建的 SHA-256 文件。校验时将 Get-FileHash 输出与可信渠道保存的摘要核对。重新打包可能改变时间戳或 MSI 包代码。
+v1.4.0 尚无应用内更新。P18 开发版启用独立更新签名，Windows 程序本身仍无 Authenticode 签名。分发时提供同一次构建的 SHA-256 文件。校验时将 Get-FileHash 输出与可信渠道保存的摘要核对。重新打包可能改变时间戳或 MSI 包代码。
 
 ## 构建环境
 
@@ -41,7 +41,7 @@ cargo test --locked --offline paste_window_pair -- --ignored --nocapture
 # 需 Windows Python 及 PyInstaller，构建真实安装测试所需 ZIP
 ./examples/plugins/build.ps1 -Python
 ./examples/plugins/build.ps1 -Count
-cargo test --locked --offline -- --ignored --skip stability --skip launch_fixtures --skip shell_drop_and_locate --skip sdk_recovery --skip paste_window_pair --test-threads=1
+cargo test --locked --offline -- --ignored --skip live_release --skip stability --skip launch_fixtures --skip shell_drop_and_locate --skip sdk_recovery --skip paste_window_pair --test-threads=1
 ./scripts/verify-offline.ps1
 ./scripts/verify-transfer.ps1
 ./scripts/verify-launch.ps1
@@ -65,3 +65,23 @@ release 脚本从 Cargo.toml 读取版本并校验 EXE 版本资源。target/pac
 ## 版本维护
 
 正式版本使用三段数字。每次新版本在 scripts/installer.ps1 中生成新的 ProductCode，同一版本的重复构建保持该值，UpgradeCode 始终不变。修改 Cargo.toml 时同步更新 Cargo.lock、使用说明及 verify-window.ps1 单独运行时的默认路径。MSI 通过 Upgrade 表检测旧版，并在安装事务内移除。更新版本时为新包分配新的 ProductCode，保持 UpgradeCode 一致。安装前退出旧实例。确认测试通过后将源码和文档提交一次，并在对应提交创建带注释的本地版本标签。二进制发布物留在 target 目录。
+
+## P18 更新包签名与草稿
+
+更新器只接受 ttian99/wox-rust 的 latest 正式版本，限定三段数字、Windows x64、5,000,000 字节以内。更新包需要同名 .sha256 和 .sig 两个附件。签名消息为 ASCII 编码的“大写 SHA-256、两个空格、含版本及扩展名的文件名”，不含换行。使用 RSA-3072、PKCS#1 v1.5、SHA-256。不能更名或在签名后重新打包。
+
+在 PowerShell 7 中构建并测试。下方版本号请使用准备发布的版本，先同步 Cargo、安装程序标识及文档。不要覆盖已发布版本。
+
+```powershell
+./scripts/release.ps1
+$version = (cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
+$base = "target/package/WoxRust-$version-windows-x64"
+pwsh -NoProfile -File scripts/test-update.ps1
+pwsh -NoProfile -File scripts/test-portable-update.ps1 -Base $base
+cargo test --locked --offline live_release -- --ignored --nocapture
+./scripts/sign-release.ps1 -Base $base
+```
+
+- 本机私钥位于 %LOCALAPPDATA%\\WoxRustSigning\\release.pk8.dpapi，由当前 Windows 用户保护。请妥善备份签名身份，单独复制密文到其他账户不能直接解密。不要提交、打印私钥或上传到发布附件。仅首次建立独立发行渠道才使用 -Initialize。公钥 src/update-key.txt 必须与已分发客户端保持一致。
+- 主分支、PR 和手动触发执行 Windows 构建测试。推送与 Cargo 版本匹配的 v 标签会启动草稿任务。仓库需预先配置 WOX_SIGNING_PKCS8 Actions Secret，内容为匹配公钥的 PKCS#8 私钥的 Base64 编码。仅在受信任且受保护的标签上开放签名权限。密钥缺失或不匹配将停止草稿生成。也可以只在本机签名，手动上传上述六个主包附件与三个示例 ZIP。
+- 草稿不会自动公开。发布前人工确认源码标签、版本、更新说明、签名和九项附件。GitHub latest 只应指向已验收的正式版。临时签名测试仅操作 target 下的隔离目录，不启动安装向导。
