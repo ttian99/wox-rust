@@ -1,4 +1,4 @@
-# Wox Rust 1.4.0 发布与验收
+# Wox Rust 1.5.0 发布与验收
 
 [项目首页](../README.md) · [使用指南](guide.md) · [随包速查](README.txt) · [插件协议](plugins.md) · [进度和实测数据](p10-p19.md)
 
@@ -46,7 +46,7 @@ cargo test --locked --offline -- --ignored --skip live_release --skip stability 
 ./scripts/verify-transfer.ps1
 ./scripts/verify-launch.ps1
 ./scripts/release.ps1
-./scripts/measure.ps1 -Label release -Cycles 5000
+./scripts/measure.ps1 -Label release -Cycles 5000 -Enforce
 ./scripts/verify-release.ps1
 ./scripts/verify-upgrade.ps1
 pwsh -NoProfile -File scripts/verify-theme.ps1
@@ -85,3 +85,18 @@ cargo test --locked --offline live_release -- --ignored --nocapture
 - 本机私钥位于 %LOCALAPPDATA%\\WoxRustSigning\\release.pk8.dpapi，由当前 Windows 用户保护。请妥善备份签名身份，单独复制密文到其他账户不能直接解密。不要提交、打印私钥或上传到发布附件。仅首次建立独立发行渠道才使用 -Initialize。公钥 src/update-key.txt 必须与已分发客户端保持一致。
 - 主分支、PR 和手动触发执行 Windows 构建测试。推送与 Cargo 版本匹配的 v 标签会启动草稿任务。仓库需预先配置 WOX_SIGNING_PKCS8 Actions Secret，内容为匹配公钥的 PKCS#8 私钥的 Base64 编码。仅在受信任且受保护的标签上开放签名权限。密钥缺失或不匹配将停止草稿生成。也可以只在本机签名，手动上传上述六个主包附件与三个示例 ZIP。
 - 草稿不会自动公开。发布前人工确认源码标签、版本、更新说明、签名和九项附件。GitHub latest 只应指向已验收的正式版。临时签名测试仅操作 target 下的隔离目录，不启动安装向导。
+
+## P19 性能与驻留验收
+
+包体按十进制字节计，release.ps1 检查 ZIP ≤3,000,000 字节和随包文件总和 ≤5,000,000 字节。生成安装包后，在项目根目录运行以下命令。长测需要机器保持唤醒，勿与其他使用 WoxRustVerify 的窗口验证并发执行。
+
+```powershell
+pwsh -NoProfile -File scripts/measure.ps1 -Label p19 -Cycles 5000 -Enforce
+pwsh -NoProfile -File scripts/soak.ps1 -Seconds 300 -EnforceIdle
+pwsh -NoProfile -File scripts/soak.ps1 -Seconds 86400 -EnforceIdle
+```
+
+- 桌面基准丢弃首轮预热。P95 采用向上取整的最近秩，唤起、程序、文件分别以 30、20、80 ms 为限。CSV 中 show_us、focus_us、paint_us 分别表示显示窗口、切换前台并聚焦输入框、处理消息并刷新窗口，三者之和为 wake_us。进程私有内存中位数上限 20,000,000 字节，包含进程内第三方组件。记录默认环境与对照数据，不从进程总量中扣除第三方内存。
+- Cargo 缓存锁繁忙时，可对已编译且确认未变的测试文件使用 `-BuiltTest wox_rust-<16位哈希>.exe`。参数仅接受 release/deps 内的测试文件名，不会重新编译。修改源码后先通过 Cargo 构建再测。
+- 驻留脚本运行独立配置的隐藏发布版，跳过 4 秒启动期。空闲 CPU 按进程累计 CPU 时间增量除以墙钟时间计算，100% 为占满一个逻辑核。将“接近零”量化为不超过 0.5% 单核，至少覆盖一次 180 秒索引周期。短测每秒采样，长测每分钟采样。样本不足或最大间隔超过两个周期加 2 秒则拒绝验收。监测私有内存中位数、首尾资源均值、意外退出和正常关闭。
+- 短测只反映当前负载。连续 24 小时的合格记录才可用于 P19 长测验收。结果保存在脚本输出的隔离目录 soak.csv。

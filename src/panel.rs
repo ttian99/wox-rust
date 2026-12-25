@@ -644,7 +644,7 @@ unsafe fn refresh(h: HWND) {
             }),
             rect.right - rect.left,
             size,
-            SWP_NOZORDER | SWP_NOACTIVATE,
+            SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS,
         );
     }
     InvalidateRect(h, std::ptr::null(), 1);
@@ -3050,6 +3050,7 @@ pub unsafe fn apply(h: HWND, c: crate::config::Config, logging: bool) {
             p.idx = Index::new(std::mem::take(&mut p.idx.apps), p.pinyin);
         }
     });
+    crate::ui::sync_clip_timer(h);
     crate::ui::update_theme(h);
     SendMessageW(h, WM_SIZE, 0, 0);
     input(h, "")

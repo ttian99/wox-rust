@@ -98,32 +98,39 @@ pub unsafe fn frame(h: HWND, c: Colors) {
 // need a client region. Windows owns the region after a successful call.
 thread_local! {
     // DWM corner preferences are per HWND, not per frame.
-    static NATIVE_CORNERS:std::cell::Cell<Option<(HWND,i32)>>=const{std::cell::Cell::new(None)};
+    static NATIVE_CORNERS:std::cell::Cell<Option<(HWND,i32,bool,bool)>>=const{std::cell::Cell::new(None)};
 }
 unsafe fn corners(h: HWND) {
     use windows_sys::Win32::Graphics::Dwm::*;
     let radius = crate::panel::appearance(|cfg| cfg.radius);
     let layered = GetWindowLongW(h, GWL_EXSTYLE) as u32 & WS_EX_LAYERED != 0;
-    if !layered && NATIVE_CORNERS.get() == Some((h, radius)) {
-        return;
-    }
-    NATIVE_CORNERS.set(None);
-    let corner = if radius == 8 {
-        DWMWCP_ROUND
+    // Cache the unsupported result too. On older Windows each resize otherwise
+    // sends another synchronous request to the desktop compositor.
+    let use_native = if let Some((_, _, _, native)) = NATIVE_CORNERS
+        .get()
+        .filter(|&(window, r, alpha, _)| window == h && r == radius && alpha == layered)
+    {
+        native
     } else {
-        DWMWCP_DONOTROUND
-    };
-    let native = DwmSetWindowAttribute(
-        h,
-        DWMWA_WINDOW_CORNER_PREFERENCE as _,
-        (&corner as *const i32).cast(),
-        4,
-    ) >= 0;
-    if radius == 8 && native && !layered {
-        NATIVE_CORNERS.set(Some((h, radius)));
-        if GetWindowRgnBox(h, &mut zeroed()) != 0 {
+        let corner = if radius == 8 {
+            DWMWCP_ROUND
+        } else {
+            DWMWCP_DONOTROUND
+        };
+        let native = DwmSetWindowAttribute(
+            h,
+            DWMWA_WINDOW_CORNER_PREFERENCE as _,
+            (&corner as *const i32).cast(),
+            4,
+        ) >= 0;
+        let enabled = radius == 8 && native && !layered;
+        NATIVE_CORNERS.set(Some((h, radius, layered, enabled)));
+        if enabled && GetWindowRgnBox(h, &mut zeroed()) != 0 {
             SetWindowRgn(h, null_mut(), 1);
         }
+        enabled
+    };
+    if use_native {
         return;
     }
     let mut r: RECT = zeroed();
@@ -132,8 +139,10 @@ unsafe fn corners(h: HWND) {
     }
     let diameter = 2 * radius * GetDpiForWindow(h) as i32 / 96;
     let region = CreateRoundRectRgn(0, 0, r.right + 1, r.bottom + 1, diameter, diameter);
-    if !region.is_null() && SetWindowRgn(h, region, 1) == 0 {
+    if !region.is_null() && SetWindowRgn(h, region, 0) == 0 {
         DeleteObject(region);
+    } else {
+        InvalidateRect(h, null(), 0);
     }
 }
 pub(crate) unsafe fn update_theme(h: HWND) {
@@ -287,6 +296,19 @@ pub unsafe fn paste_text(h: HWND, target: HWND, text: &str) -> bool {
     let keys = if held { &events[1..3] } else { &events[..] };
     SendInput(keys.len() as u32, keys.as_ptr(), size_of::<INPUT>() as i32) == keys.len() as u32
 }
+pub unsafe fn sync_clip_timer(h: HWND) {
+    if crate::panel::appearance(|c| c.clips && (c.clip_minutes != 0 || c.clip_store)) {
+        SetTimer(h, 92, 60000, None);
+    } else {
+        KillTimer(h, 92);
+    }
+}
+unsafe fn focus_input(h: HWND, edit: HWND) {
+    SetForegroundWindow(h);
+    if GetFocus() != edit {
+        SetFocus(edit);
+    }
+}
 unsafe fn show(h: HWND) {
     let previous = GetForegroundWindow();
     if previous != h {
@@ -305,10 +327,7 @@ unsafe fn show(h: HWND) {
         SWP_SHOWWINDOW,
     );
     let edit = GetDlgItem(h, EDIT);
-    SetForegroundWindow(h);
-    if GetFocus() != edit {
-        SetFocus(edit);
-    }
+    focus_input(h, edit);
     let mode = crate::panel::appearance(|cfg| cfg.mode);
     if mode != 2 || GetWindowTextLengthW(edit) == 0 {
         crate::panel::changed(h);
@@ -635,9 +654,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
         WM_ACTIVATE if a & 0xffff == 0 && crate::panel::appearance(|cfg| cfg.hide_on_blur) => {
             // A candidate window can temporarily activate during composition.
             // Resolve after activation settles, never steal focus from another app.
-            if b != 0 && IME.get() {
-                SetTimer(h, 89, 100, None);
-            } else {
+            // The shell can briefly report no foreground HWND during activation.
+            // Wait for a real target before hiding, without taking focus back.
+            let transient = (b != 0 && IME.get()) || (b == 0 && GetForegroundWindow().is_null());
+            if !transient || SetTimer(h, 89, 100, None) == 0 {
                 ShowWindow(h, SW_HIDE);
             }
         }
@@ -961,7 +981,7 @@ pub fn run() {
             std::process::exit(4)
         }
         WTSRegisterSessionNotification(h, 0);
-        SetTimer(h, 92, 60000, None);
+        sync_clip_timer(h);
         let ok = crate::settings::bind(h);
         if crate::panel::appearance(|c| c.clips && c.clip_key) && !crate::settings::bind_clip(h) {
             MessageBoxW(

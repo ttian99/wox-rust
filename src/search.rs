@@ -151,7 +151,10 @@ impl Index {
             .map(|a| {
                 let mut keys = vec![Key {
                     text: a.name.to_lowercase(),
-                    map: if a.name.is_ascii() {
+                    // Lowercase usually preserves character offsets, including Han text.
+                    map: if a.name.is_ascii()
+                        || a.name.chars().all(|c| c.to_lowercase().count() == 1)
+                    {
                         Vec::new()
                     } else {
                         a.name
@@ -221,33 +224,43 @@ impl Index {
                 }
                 #[cfg(feature = "pinyin")]
                 if pinyin && !a.name.is_ascii() {
-                    for initial in [false, true] {
-                        let mut text = String::new();
-                        let mut map = vec![];
-                        let mut chars = a.name.chars().enumerate().peekable();
-                        let mut prev = ' ';
-                        while let Some((i, c)) = chars.next() {
-                            let next = chars.peek().map(|x| x.1);
-                            let s = match (prev, c, next) {
-                                ('音', '乐', _) => "yue".into(),
-                                ('银', '行', _) => "hang".into(),
-                                (_, '重', Some('庆')) => "chong".into(),
-                                (_, '长', Some('沙' | '城' | '安')) => "chang".into(),
-                                _ => crate::providers::plain(&c.to_string()).to_lowercase(),
-                            };
-                            prev = c;
-                            for ch in s.chars().take(if initial { 1 } else { usize::MAX }) {
-                                text.push(ch);
-                                map.push(i)
-                            }
+                    let mut initials = String::new();
+                    let mut offsets = Vec::new();
+                    let mut text = String::new();
+                    let mut map = vec![];
+                    let mut chars = a.name.chars().enumerate().peekable();
+                    let mut prev = ' ';
+                    while let Some((i, c)) = chars.next() {
+                        let next = chars.peek().map(|x| x.1);
+                        let s = match (prev, c, next) {
+                            ('音', '乐', _) => "yue".into(),
+                            ('银', '行', _) => "hang".into(),
+                            (_, '重', Some('庆')) => "chong".into(),
+                            (_, '长', Some('沙' | '城' | '安')) => "chang".into(),
+                            _ => crate::providers::plain(&c.to_string()).to_lowercase(),
+                        };
+                        prev = c;
+                        if let Some(ch) = s.chars().next() {
+                            initials.push(ch);
+                            offsets.push(i);
                         }
-                        keys.push(Key {
-                            text,
-                            map,
-                            penalty: if initial { 60 } else { 40 },
-                        });
+                        for ch in s.chars() {
+                            text.push(ch);
+                            map.push(i)
+                        }
                     }
+                    keys.push(Key {
+                        text,
+                        map,
+                        penalty: 40,
+                    });
+                    keys.push(Key {
+                        text: initials,
+                        map: offsets,
+                        penalty: 60,
+                    });
                 }
+                keys.shrink_to_fit();
                 keys
             })
             .collect();
@@ -377,6 +390,15 @@ mod tests {
             id: s.into(),
             alias: String::new(),
         }
+    }
+    #[test]
+    #[cfg(feature = "pinyin")]
+    fn offset_maps() {
+        let idx = Index::new(vec![app("中文A"), app("İB")], true);
+        assert!(idx.keys[0][0].map.is_empty());
+        assert_eq!(idx.keys[0][0].score("a", 0).unwrap().marks, [2]);
+        assert_eq!(idx.keys[1][0].score("b", 1).unwrap().marks, [1]);
+        assert_eq!(idx.find("zw").first().unwrap().marks, [0, 1]);
     }
     #[test]
     #[cfg(feature = "pinyin")]

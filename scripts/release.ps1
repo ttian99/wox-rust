@@ -32,9 +32,11 @@ $notices=@(
 )
 ($notices -join "`n`n")|Set-Content "$dir/THIRD-PARTY.txt" -Encoding utf8
 $items=@(Get-ChildItem $dir -File)
+if(($items|Measure-Object Length -Sum).Sum -gt 5000000){throw 'Unpacked payload exceeds 5 MB'}
 if($items.Count -ne 5){throw 'Unexpected artifacts in release directory'}
 $items | Select-Object Name,Length,@{n='SHA256';e={(Get-FileHash $_.FullName).Hash}}|Export-Csv "$dir.csv"
 Compress-Archive -LiteralPath $items.FullName -DestinationPath "$dir.zip" -Force
+if((Get-Item "$dir.zip").Length -gt 3000000){throw 'ZIP exceeds 3 MB'}
 $hash=(Get-FileHash "$dir.zip").Hash
 "$hash  $name.zip"|Set-Content "$dir.zip.sha256" -Encoding ascii
 "Total=$((($items|Measure-Object Length -Sum).Sum)) Zip=$((Get-Item "$dir.zip").Length) SHA256=$hash"

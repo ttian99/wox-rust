@@ -48,7 +48,7 @@ fn stability() {
         let mut out = std::fs::File::create(path).unwrap();
         writeln!(
             out,
-            "iteration,wake_us,app_us,file_us,handles,gdi,user,private_bytes"
+            "iteration,wake_us,app_us,file_us,handles,gdi,user,private_bytes,show_us,focus_us,paint_us"
         )
         .unwrap();
         let boot = Instant::now();
@@ -69,18 +69,26 @@ fn stability() {
                 .collect();
             let t = Instant::now();
             ShowWindow(h, SW_SHOW);
-            SetFocus(e);
+            let show = t.elapsed().as_micros();
+            focus_input(h, e);
+            let focused = t.elapsed().as_micros();
             pump(h);
             let wake = t.elapsed().as_micros();
+            let focus = focused - show;
+            let paint = wake - focused;
             if IsWindowVisible(h) == 0 || GetFocus() != e {
                 let visible = IsWindowVisible(h) != 0;
-                let active = GetForegroundWindow() == h;
+                let foreground = GetForegroundWindow();
+                let active = foreground == h;
+                let mut class = [0u16; 128];
+                let nclass = GetClassNameW(foreground, class.as_mut_ptr(), class.len() as i32);
+                let role = String::from_utf16_lossy(&class[..nclass as usize]);
                 let parent_focus = GetFocus() == h;
                 let composing = IME.get();
                 DestroyWindow(h);
                 panel::shutdown();
                 panic!(
-                    "cycle={n} visible={visible} foreground={active} parent_focus={parent_focus} composing={composing}"
+                    "cycle={n} visible={visible} foreground={active} parent_focus={parent_focus} composing={composing} class={role}"
                 );
             }
             let t = Instant::now();
@@ -120,7 +128,7 @@ fn stability() {
             );
             writeln!(
                 out,
-                "{n},{wake},{app},{file},{handles},{},{},{}",
+                "{n},{wake},{app},{file},{handles},{},{},{},{show},{focus},{paint}",
                 GetGuiResources(process, 0),
                 GetGuiResources(process, 1),
                 memory.PrivateUsage

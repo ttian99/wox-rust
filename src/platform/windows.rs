@@ -128,7 +128,21 @@ pub(crate) fn lookup_with_timeout(
                 if PeekMessageW(&mut msg, window, 0, 0, PM_REMOVE) != 0 {
                     DispatchMessageW(&msg);
                 } else if CALLBACK.get().is_some() {
-                    std::thread::sleep(Duration::from_millis(2))
+                    // WM_COPYDATA is sent cross-thread. Sleep until a sender arrives or the deadline expires.
+                    let ms = timeout
+                        .saturating_sub(start.elapsed())
+                        .as_millis()
+                        .clamp(1, 900) as u32;
+                    if MsgWaitForMultipleObjectsEx(
+                        0,
+                        std::ptr::null(),
+                        ms,
+                        QS_SENDMESSAGE,
+                        MWMO_INPUTAVAILABLE,
+                    ) == WAIT_FAILED
+                    {
+                        return Err(25);
+                    }
                 }
             }
             let mut rows = vec![];

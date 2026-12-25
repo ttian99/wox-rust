@@ -1,4 +1,4 @@
-param([ValidateRange(10,86400)][int]$Seconds=28800,[string]$Version='1.4.0')
+param([ValidateRange(10,86400)][int]$Seconds=28800,[string]$Version='1.5.0',[switch]$EnforceIdle)
 $ErrorActionPreference='Stop'
 $exe=(Resolve-Path "$PSScriptRoot/../target/package/WoxRust-$Version-windows-x64/wox-rust.exe").Path
 $root=New-Item -ItemType Directory "$PSScriptRoot/../target/m3-test-$([guid]::NewGuid())"
@@ -21,24 +21,35 @@ try {
     Start-Sleep -Seconds 4
     $timer=[Diagnostics.Stopwatch]::StartNew()
     $interval=if($Seconds -lt 600){1}else{60}
+    $startCpu=$p.TotalProcessorTime.TotalSeconds
+    $lastSample=0.0
+    $maxGap=0.0
     while($true){
         $p.Refresh()
         if($p.HasExited){throw 'Isolated process exited'}
         $elapsed=$timer.Elapsed.TotalSeconds
+        $maxGap=[Math]::Max($maxGap,($elapsed-$lastSample))
+        $lastSample=$elapsed
         [pscustomobject]@{
-            Seconds=[int]$elapsed
+            Seconds=[Math]::Round($elapsed,3)
             Private=$p.PrivateMemorySize64
             Handles=$p.HandleCount
             GDI=[WoxCheck.Soak]::GetGuiResources($p.Handle,0)
             USER=[WoxCheck.Soak]::GetGuiResources($p.Handle,1)
-            CPU=$p.CPU
+            CPU=$p.TotalProcessorTime.TotalSeconds-$startCpu
         } | Export-Csv $out -Append
         if($elapsed -ge $Seconds){break}
         Start-Sleep -Seconds ([Math]::Min([double]$interval,$Seconds-$elapsed))
     }
     $data=@(Import-Csv $out)
-    if($data.Count -lt 0.95*$Seconds/$interval){throw 'Sampling gaps, repeat with sleep disabled'}
-    if($Seconds -ge 3600){
+    $cpuSeconds=$p.TotalProcessorTime.TotalSeconds-$startCpu
+    $cpuPercent=100*$cpuSeconds/$elapsed
+    $private=@($data | ForEach-Object {[long]$_.Private} | Sort-Object)
+    $median=($private[[int][math]::Floor(($private.Count-1)/2)]+$private[[int][math]::Floor($private.Count/2)])/2
+    "CPU seconds=$cpuSeconds one-core percent=$([math]::Round($cpuPercent,4)) private median=$median max gap=$([math]::Round($maxGap,2))s"
+    if($EnforceIdle -and ($Seconds -lt 180 -or $cpuPercent -gt 0.5 -or $median -gt 20000000)){throw 'Idle test needs >=180 s, <=0.5% of one core and <=20 MB median private bytes'}
+    if($maxGap -gt 2*$interval+2 -or $data.Count -lt 0.95*$Seconds/$interval){throw 'Sampling gaps, repeat with sleep disabled'}
+    if($Seconds -ge 180){
         foreach($key in 'Private','Handles','GDI','USER'){
             $growth=($data[-10..-1]|Measure-Object $key -Average).Average - ($data[5..14]|Measure-Object $key -Average).Average
             "$key growth=$growth"

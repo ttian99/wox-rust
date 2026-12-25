@@ -30,7 +30,10 @@ fn upgrade_records() {
     let db = Connection::open_in_memory().unwrap();
     db.execute_batch("CREATE TABLE history(n INTEGER PRIMARY KEY,q TEXT UNIQUE);INSERT INTO history VALUES(1,'旧记录');PRAGMA user_version=1;").unwrap();
     migrate(&db).unwrap();
+    // A fully migrated database must not require a write transaction on startup.
+    db.execute_batch("PRAGMA query_only=ON").unwrap();
     migrate(&db).unwrap();
+    db.execute_batch("PRAGMA query_only=OFF").unwrap();
     assert_eq!(
         db.query_row("SELECT q FROM history", [], |r| r.get::<_, String>(0))
             .unwrap(),
@@ -45,7 +48,8 @@ fn upgrade_records() {
     );
 }
 fn migrate(db: &Connection) -> Result<()> {
-    if db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? > 1 {
+    let version = db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?;
+    if version > 1 {
         return Err(rusqlite::Error::InvalidQuery);
     }
     db.execute_batch(
@@ -57,9 +61,13 @@ CREATE TABLE IF NOT EXISTS counts(id TEXT PRIMARY KEY,n INTEGER);
 CREATE TABLE IF NOT EXISTS favorites(id TEXT PRIMARY KEY,name TEXT);
 CREATE TABLE IF NOT EXISTS hidden(id TEXT PRIMARY KEY,name TEXT);
 CREATE TABLE IF NOT EXISTS pins(q TEXT PRIMARY KEY,id TEXT);
-CREATE TABLE IF NOT EXISTS preferences(k TEXT PRIMARY KEY,v INTEGER);
-PRAGMA user_version=1;COMMIT;",
-    )
+CREATE TABLE IF NOT EXISTS preferences(k TEXT PRIMARY KEY,v INTEGER);",
+    )?;
+    // Rewriting the same schema version forces a journal write on every launch.
+    if version != 1 {
+        db.pragma_update(None, "user_version", 1)?;
+    }
+    db.execute_batch("COMMIT;")
 }
 fn apply(db: &mut Connection, c: Change) -> Result<()> {
     let t = db.transaction()?;

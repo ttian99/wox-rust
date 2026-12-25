@@ -1,6 +1,11 @@
-Wox Rust 标准版 1.4.0 · Windows x64
+Wox Rust 标准版 1.5.0 · Windows x64
 ====================================
 解压到固定目录，保留 Everything64.dll 和程序在同一目录。退出此前的 Rust 实例，双击 wox-rust.exe。程序驻留托盘。文件混搜需要另行安装并运行 Everything，缺少它仍可搜索程序。本版本未签名。
+
+1.5.0 更新与驻留
+  设置 → 关于与配置可手动检查更新。启动时检查默认关闭，开启后只提醒，不自动安装。
+  查看版本摘要后可下载或跳过。下载后核验 SHA-256 和独立发布签名，确认安装前请备份配置。
+  ZIP 备份随包文件并尝试在失败时还原，MSI 使用系统安装向导。联网更新需要 Windows PowerShell。
 
 1.4.0 插件管理
   在设置 → 插件选择可信 EXE、plugin.json 或本地 ZIP。ZIP 需要 Windows PowerShell。
@@ -22,7 +27,7 @@ Wox Rust 标准版 1.4.0 · Windows x64
   文件结果可拖出复制，右键复制文件、名称或路径，Ctrl+Shift+E 定位，Ctrl+→ 浏览所在目录。
   没有文件结果时检查 Everything 是否已启动、索引是否就绪以及程序旁的 Everything64.dll。
 
-1.4.0 安装和升级
+1.5.0 安装和升级
   ZIP 免安装，MSI 安装到当前用户的 %LOCALAPPDATA%\Programs\WoxRust，可通过开始菜单启动，在 Windows 已安装的应用中卸载。二者共用 %LOCALAPPDATA%\WoxRust 下的配置、索引和历史，卸载保留这些数据。升级前请退出托盘实例并备份数据目录。若启用了登录启动，更换路径或卸载前请先关闭，迁移后可重新开启。
   兼容已有版本 1 配置格式，读取失败时尝试 settings.bak。配置及备份来自更高格式版本时拒绝覆盖。程序异常中断后下次启动重建索引。
   安装包未签名，使用前可通过 Get-FileHash 校验 SHA-256。文件搜索依赖单独运行的 Everything。
