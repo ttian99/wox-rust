@@ -352,3 +352,34 @@ fn restart() {
     }
     std::fs::remove_file(path).unwrap()
 }
+
+#[test]
+fn upgrade_110_data() {
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE launches(n INTEGER PRIMARY KEY,id TEXT UNIQUE,name TEXT);
+CREATE TABLE history(n INTEGER PRIMARY KEY,q TEXT UNIQUE);
+CREATE TABLE choices(q TEXT PRIMARY KEY,id TEXT);
+CREATE TABLE counts(id TEXT PRIMARY KEY,n INTEGER);
+CREATE TABLE favorites(id TEXT PRIMARY KEY,name TEXT);
+CREATE TABLE pins(q TEXT PRIMARY KEY,id TEXT);
+CREATE TABLE preferences(k TEXT PRIMARY KEY,v INTEGER);
+INSERT INTO launches VALUES(1,'app','编辑器');
+INSERT INTO history VALUES(1,'VS Code');
+INSERT INTO choices VALUES('VS Code','app');
+INSERT INTO counts VALUES('app',17);
+INSERT INTO favorites VALUES('app','编辑器');
+INSERT INTO pins VALUES('vs code','app');
+INSERT INTO preferences VALUES('disabled',0);
+PRAGMA user_version=1;",
+    )
+    .unwrap();
+    let records = Records::load(db).unwrap();
+    assert_eq!(records.launches[0].0, "app");
+    assert_eq!(records.recent, ["VS Code"]);
+    assert_eq!(records.preferred("vs  code").unwrap(), "app");
+    assert_eq!(records.counts["app"], 17);
+    assert_eq!(records.favorites["app"], "编辑器");
+    assert_eq!(records.pins["vs code"], "app");
+    assert!(records.hidden.is_empty());
+}

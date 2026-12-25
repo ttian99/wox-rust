@@ -46,10 +46,16 @@
 
 **便携程序** 在设置 → 程序目录中添加可信目录，每行一个绝对路径。默认向下扫描 2 层，范围为 0 到 8 层。支持 `.exe`、`.lnk`、`.bat` 和 `.appref-ms`。排除项 `unins*.exe` 可隐藏常见的卸载程序。这些排除项只用于自定义目录。保存后程序会在后台扫描，也可以按 F5 手动更新。
 
+**v1.2.0 搜索**　拼音可与汉字连写。设置中的本地路径快捷命令支持直接输入别名，网页和命令继续使用 @。结果菜单可置顶、隐藏，输入 `:hidden` 选择需要恢复的结果。文件结果可拖出复制，Ctrl+Shift+E 定位。`sort:` 支持 name、path、size、time，负号表示降序。指定排序或使用 `:es` 时不叠加个人排序，最多返回 30 条。
+
 **文件搜索** 需要 Everything 正在运行，同时开启 设置 → 搜索来源 → Everything。除了直接输入文件名，还可以组合筛选条件。
 
 | 输入 | 范围 |
 | --- | --- |
+| `:file ?` | 选择示例，回车填入查询 |
+| `:es folder: 项目` | 原生查询，保留 Everything 返回顺序 |
+| `:file in:"C:\My Files" min:1mb max:50mb sort:-time` | 含子目录，按修改时间从新到旧 |
+| `:file parent:D:\Work created:today sort:name` | 仅直接子项，今天创建，按名称排序 |
 | `ext:pdf` | 使用 Everything 原生语法查找 PDF |
 | `:file 报告 type:pdf size:>1mb modified:today` | 今天修改且大于 1 MB 的 PDF 报告 |
 | `:file type:image modified:thisweek` | 本周修改的图片 |

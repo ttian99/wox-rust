@@ -1,4 +1,4 @@
-# Wox Rust 1.1.0 发布与验收
+# Wox Rust 1.2.0 发布与验收
 
 [项目首页](../README.md) · [使用指南](guide.md) · [随包速查](README.txt) · [插件协议](plugins.md) · [进度和实测数据](p10-p19.md)
 
@@ -36,7 +36,9 @@ cargo fmt --check
 cargo clippy --target-dir target/lint --locked --offline --all-targets -- -D warnings
 cargo test --locked --offline
 cargo build --locked --offline --example echo
-cargo test --locked --offline -- --ignored --skip stability --skip launch_fixtures --test-threads=1
+cargo test --locked --offline -- --ignored --skip stability --skip launch_fixtures --skip shell_drop_and_locate --skip sdk_recovery --test-threads=1
+./scripts/verify-offline.ps1
+./scripts/verify-transfer.ps1
 ./scripts/verify-launch.ps1
 ./scripts/release.ps1
 ./scripts/measure.ps1 -Label release -Cycles 5000
@@ -47,6 +49,8 @@ pwsh -NoProfile -File scripts/verify-theme.ps1
 
 每一步通过后再继续。verify-launch 会创建两个临时快捷方式，检查命令行参数和工作目录，并启动系统计算器。measure 使用隔离数据目录，每十轮进行一次文件查询。至少 3000 轮时还会比较预热后和末尾各 200 个样本的均值，私有内存增幅上限为 4 MiB，句柄、GDI 和 USER 对象各为 16。性能门槛见开发计划。
 
+文件传输验证使用 target 下的独立目录，调用 Shell 复制临时文件并打开资源管理器核对选中项。不会改写剪贴板。
+
 压力测试在屏幕外的窗口上测量显示、编辑框获焦和消息处理，不包含物理键盘到屏幕的整段延迟。若焦点断言失败，请记录轮次、窗口可见性、是否前台、是否聚焦父窗口及组合输入状态。桌面测试串行运行，避免切换前台应用。常规轮次保留当前输入环境。可单独执行 `./scripts/measure.ps1 -Label control -Cycles 1000 -NoIme` 进行对照，参数仅对测试线程调用 ImmDisableIME，不改变系统输入法或发布程序。此操作不能保证第三方扩展不加载。对照结果不替代常规轮次。
 
 verify-theme 在独立测试实例中使用 Windows 目录及文件选择器。它导出含自定义配色、透明度和圆角的主题，恢复默认，重新导入，检查保存前后配置以及无关字段。测试数据位于 target 下随机目录。
@@ -55,4 +59,4 @@ release 脚本从 Cargo.toml 读取版本并校验 EXE 版本资源。target/pac
 
 ## 版本维护
 
-正式版本使用三段数字。修改 Cargo.toml 时同步更新 Cargo.lock、使用说明及 verify-window.ps1 单独运行时的默认路径。MSI 通过 Upgrade 表检测旧版，并在安装事务内移除。更新版本时为新包分配新的 ProductCode，保持 UpgradeCode 一致。安装前退出旧实例。确认测试通过后将源码和文档提交一次，并在对应提交创建带注释的本地版本标签。二进制发布物留在 target 目录。
+正式版本使用三段数字。每次新版本在 scripts/installer.ps1 中生成新的 ProductCode，同一版本的重复构建保持该值，UpgradeCode 始终不变。修改 Cargo.toml 时同步更新 Cargo.lock、使用说明及 verify-window.ps1 单独运行时的默认路径。MSI 通过 Upgrade 表检测旧版，并在安装事务内移除。更新版本时为新包分配新的 ProductCode，保持 UpgradeCode 一致。安装前退出旧实例。确认测试通过后将源码和文档提交一次，并在对应提交创建带注释的本地版本标签。二进制发布物留在 target 目录。

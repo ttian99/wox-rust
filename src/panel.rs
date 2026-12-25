@@ -30,6 +30,7 @@ struct Panel {
     files: Vec<String>,
     locked: bool,
     offline: bool,
+    file_error: Option<i32>,
     pending: bool,
     hits: Vec<Hit>,
     selected: usize,
@@ -453,6 +454,7 @@ impl Panel {
         if crate::worker::navigation(&self.query.raw).is_none() {
             self.everything = Some(result.is_ok());
         }
+        self.file_error = result.as_ref().err().copied();
         self.offline = result.is_err();
         self.files = result.unwrap_or_default();
         self.search()
@@ -623,6 +625,7 @@ pub unsafe fn changed(h: HWND) {
         p.files.clear();
         p.external.clear();
         p.locked = false;
+        p.file_error = None;
         p.offline = false;
         let mut query = String::from_utf16_lossy(&s[..n as usize]);
         // Never rewrite filenames, arguments, clipboard text or overlay filters.
@@ -1204,10 +1207,17 @@ pub unsafe fn paint(h: HWND, dc: HDC) {
                 (
                     0xe7ba,
                     label("Everything 不可用", "Everything unavailable"),
-                    label(
-                        "检查 Everything 和 Everything64.dll 后重新输入",
-                        "Check Everything and Everything64.dll, then retry",
-                    ),
+                    match p.file_error {
+                        Some(20 | 21) => label(
+                            "请检查程序旁的 Everything64.dll",
+                            "Check Everything64.dll next to the launcher",
+                        ),
+                        Some(25) => label(
+                            "查询超时，请缩小搜索范围后重试",
+                            "Query timed out. Narrow the search and retry",
+                        ),
+                        _ => label("请启动 Everything 后重新输入", "Start Everything and retry"),
+                    },
                 )
             } else {
                 (
@@ -2135,11 +2145,16 @@ pub unsafe fn cancel(h: HWND) {
 fn everything_reconnect() {
     let mut p = Panel::default();
     p.query.update("x", &[]);
-    p.accept(1, Err(22));
+    for code in [20, 21, 22, 25] {
+        p.accept(1, Err(code));
+        assert_eq!(p.file_error, Some(code));
+        assert!(p.offline && !p.pending);
+    }
     assert!(p.offline && !p.pending);
     p.query.update("xy", &[]);
     p.accept(2, Ok(vec![r"C:\xy".into()]));
     p.accept(1, Err(25));
+    assert!(p.file_error.is_none());
     assert!(!p.offline && p.everything == Some(true) && p.hits.len() == 1);
 }
 #[test]
@@ -2965,6 +2980,16 @@ fn shell_transfer_format() {
                 ..Default::default()
             };
             data.QueryGetData(&spec).ok().unwrap();
+            // Inspect the real shell transfer payload without touching the user's clipboard.
+            use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
+            let mut medium = data.GetData(&spec).unwrap();
+            let mut buf = [0u16; 32768];
+            let count = DragQueryFileW(HDROP(medium.u.hGlobal.0), 0, Some(&mut buf));
+            ReleaseStgMedium(&mut medium);
+            assert_eq!(
+                std::path::PathBuf::from(String::from_utf16(&buf[..count as usize]).unwrap()),
+                path
+            );
         }
         OleUninitialize();
     }
@@ -2979,5 +3004,62 @@ fn sdk_order_survives_personalization() {
         p.files = vec![r"C:\first.txt".into(), r"C:\second.txt".into()];
         p.search();
         assert!(matches!(p.action(0),Some(Action::Open(app)) if app.id==r"C:\first.txt"));
+    }
+}
+
+#[test]
+fn locate_rejects_invalid_targets() {
+    assert!(!locate("Cargo.toml"));
+    assert!(!locate(
+        std::env::current_dir()
+            .unwrap()
+            .join("missing-p141-test.tmp")
+            .to_str()
+            .unwrap()
+    ));
+}
+
+#[test]
+#[ignore = "run scripts/verify-transfer.ps1 with an isolated target"]
+fn shell_drop_and_locate() {
+    use windows::{
+        Win32::{
+            System::{Ole::*, SystemServices::MK_CONTROL},
+            UI::Shell::*,
+        },
+        core::HSTRING,
+    };
+    let root = std::path::PathBuf::from(std::env::var_os("WOX_DROP_TEST").unwrap());
+    assert!(root.starts_with(std::env::current_dir().unwrap().join("target")));
+    let src = root.join("文档 sample.txt");
+    let dest = root.join("copy");
+    std::fs::create_dir(&dest).unwrap();
+    std::fs::write(&src, b"transfer fixture").unwrap();
+    unsafe {
+        OleInitialize(None).unwrap();
+        {
+            let item: IShellItem =
+                SHCreateItemFromParsingName(&HSTRING::from(dest.as_os_str()), None).unwrap();
+            let target: IDropTarget = item.BindToHandler(None, &BHID_SFUIObject).unwrap();
+            let data = file_data(src.to_str().unwrap()).unwrap();
+            let mut effect = DROPEFFECT_COPY;
+            target
+                .DragEnter(&data, MK_CONTROL, Default::default(), &mut effect)
+                .unwrap();
+            assert_eq!(effect, DROPEFFECT_COPY);
+            target.DragLeave().unwrap();
+            use windows::Win32::System::Com::*;
+            let operation: IFileOperation =
+                CoCreateInstance(&FileOperation, None, CLSCTX_INPROC_SERVER).unwrap();
+            operation.SetOperationFlags(FOF_NO_UI).unwrap();
+            operation.CopyItems(&data, &item).unwrap();
+            operation.PerformOperations().unwrap();
+            assert_eq!(
+                std::fs::read(dest.join(src.file_name().unwrap())).unwrap(),
+                std::fs::read(&src).unwrap()
+            );
+            assert!(locate(src.to_str().unwrap()));
+        }
+        OleUninitialize();
     }
 }

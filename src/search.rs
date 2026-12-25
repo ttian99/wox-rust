@@ -30,6 +30,12 @@ impl Key {
             };
             return Some((base, (pos..pos + term.chars().count()).collect()));
         }
+        // Acronyms and fuzzy hits both require a subsequence. Avoid allocating
+        // highlight vectors for impossible single-token candidates.
+        let mut bytes = self.text.bytes();
+        if !term.bytes().all(|b| bytes.any(|x| x == b)) {
+            return None;
+        }
         if self.text.contains(' ') {
             let mut boundary = true;
             let mut initials = self.text.chars().enumerate().filter(|(_, c)| {
@@ -98,7 +104,11 @@ fn combined(keys: &[Key], terms: &[&str], index: usize) -> Option<Hit> {
             next = *first;
         }
         total += hit.score;
-        marks.extend(hit.marks);
+        if marks.is_empty() {
+            marks = hit.marks;
+        } else {
+            marks.extend(hit.marks);
+        }
     }
     marks.sort_unstable();
     marks.dedup();
@@ -289,7 +299,6 @@ impl Index {
                 continue;
             }
             if terms.len() > 1
-                && tail.len() > 1
                 && !keys.iter().any(|key| {
                     let mut bytes = key.text.bytes();
                     tail.iter().all(|b| bytes.any(|x| x == *b))

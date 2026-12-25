@@ -1,5 +1,13 @@
 # 更新日志
 
+## v1.2.0（发布候选版）
+
+- 程序搜索支持汉字拼音混输、多词匹配及英文拼写容错。可按关键词置顶、隐藏与恢复结果，按启动频次、最近使用顺序和本地选择调整排序。
+- 同一程序的普通快捷方式和文件结果合并。带参数或指定工作目录的快捷方式单独保留。
+- 文件搜索新增 `:es` 原生查询和 `:file` 示例列表。支持目录范围、类型、大小、创建与修改时间过滤，以及名称、路径、大小和修改时间排序。
+- 文件可拖出复制或通过菜单复制到剪贴板。新增带引号路径、主目录导航和更明确的 SDK 缺失与超时提示。
+- 升级前退出旧版并备份 `%LOCALAPPDATA%\WoxRust`。配置格式沿用版本 1，首次启动自动增加隐藏结果表。安装包未签名。
+
 ## [v1.1.0](https://github.com/ttian99/wox-rust/releases/tag/v1.1.0)
 
 **Windows x64** · [下载 ZIP 免安装版](https://github.com/ttian99/wox-rust/releases/download/v1.1.0/WoxRust-1.1.0-windows-x64.zip) · [下载 MSI 安装版](https://github.com/ttian99/wox-rust/releases/download/v1.1.0/WoxRust-1.1.0-windows-x64.msi)

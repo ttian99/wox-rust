@@ -26,6 +26,13 @@ pub fn probe() -> Result<(), i32> {
     if rows.is_empty() { Err(23) } else { Ok(()) }
 }
 pub fn lookup(text: &str, id: u32) -> Result<Vec<String>, i32> {
+    lookup_with_timeout(text, id, Duration::from_millis(900))
+}
+pub(crate) fn lookup_with_timeout(
+    text: &str,
+    id: u32,
+    timeout: Duration,
+) -> Result<Vec<String>, i32> {
     let dll = std::env::current_exe()
         .map_err(|_| 20)?
         .with_file_name("Everything64.dll");
@@ -114,7 +121,7 @@ pub fn lookup(text: &str, id: u32) -> Result<Vec<String>, i32> {
             }
             let start = Instant::now();
             while CALLBACK.get().is_some() {
-                if start.elapsed() > Duration::from_millis(900) {
+                if start.elapsed() >= timeout {
                     return Err(25);
                 }
                 let mut msg = std::mem::zeroed();
@@ -146,4 +153,45 @@ pub fn lookup(text: &str, id: u32) -> Result<Vec<String>, i32> {
         FreeLibrary(module);
         result
     }
+}
+
+#[test]
+#[ignore = "run scripts/verify-offline.ps1"]
+fn sdk_recovery() {
+    if std::env::var_os("WOX_NO_SDK").is_some() {
+        assert_eq!(lookup("notepad.exe", 77), Err(20));
+        return;
+    }
+    // Only bind a new test thread to the noninteractive desktop. The user's
+    // desktop and running Everything process are never switched or stopped.
+    let offline = std::thread::spawn(|| unsafe {
+        use windows_sys::Win32::System::{StationsAndDesktops::*, Threading::GetCurrentThreadId};
+        let old = GetThreadDesktop(GetCurrentThreadId());
+        let name: Vec<_> = format!("WoxTest-{}", std::process::id())
+            .encode_utf16()
+            .chain([0])
+            .collect();
+        let desk = CreateDesktopW(
+            name.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+            DESKTOP_CREATEWINDOW | DESKTOP_READOBJECTS | DESKTOP_WRITEOBJECTS,
+            std::ptr::null(),
+        );
+        assert!(!desk.is_null());
+        assert_ne!(SetThreadDesktop(desk), 0);
+        let result = lookup("notepad.exe", 78);
+        assert_ne!(SetThreadDesktop(old), 0);
+        assert_ne!(CloseDesktop(desk), 0);
+        result
+    })
+    .join()
+    .unwrap();
+    assert_eq!(offline, Err(22));
+    assert_eq!(
+        lookup_with_timeout("notepad.exe", 79, Duration::ZERO),
+        Err(25)
+    );
+    assert!(!lookup("notepad.exe", 80).unwrap().is_empty());
 }

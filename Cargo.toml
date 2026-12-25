@@ -1,6 +1,6 @@
 [package]
 name="wox-rust"
-version="1.1.0"
+version="1.2.0"
 license="MIT"
 edition="2024"
 rust-version="1.86"
@@ -23,6 +23,10 @@ windows-sys={version="0.59",features=["Win32_Storage_FileSystem","Win32_UI_Contr
 
 rusqlite={version="0.31",features=["bundled"]}
 pinyin={path="vendor/pinyin-0.10.0",default-features=false,features=["plain"],optional=true}
+
+[dev-dependencies]
+windows-sys={version="0.59",features=["Win32_System_StationsAndDesktops"]}
+windows={version="0.61.3",features=["Win32_Graphics_Gdi","Win32_System_Com_StructuredStorage","Win32_System_SystemServices"]}
 
 [features]
 rusqlite=[]

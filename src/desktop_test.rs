@@ -128,6 +128,12 @@ fn stability() {
             .unwrap();
         }
         bench::enable(true);
+        // Force a timeout after an accepted request. The next normal lookup must recover.
+        #[cfg(feature = "everything")]
+        assert_eq!(
+            crate::platform::windows::lookup_with_timeout("notepad.exe", u32::MAX, Duration::ZERO),
+            Err(25)
+        );
         let name = format!("wox-filter-{}", std::process::id());
         let sample = crate::worker::home().join(format!("{name}.txt"));
         std::fs::write(&sample, [b'x'; 4096]).unwrap();
@@ -307,6 +313,11 @@ fn launcher_render() {
         snapshot(h, "commands");
         COLORS.set(LIGHT);
         snapshot(h, "commands-light");
+        bench::enable(true);
+        SetWindowTextW(edit, w!(":file"));
+        assert_eq!(bench::status().2, 7);
+        snapshot(h, "file-help");
+        SetWindowTextW(edit, w!(":"));
         for (i, name) in crate::themes::NAMES.iter().enumerate() {
             COLORS.set(palette(crate::themes::FIRST + i as u8));
             snapshot(h, &format!("wox-theme-{name}"));

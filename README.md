@@ -28,6 +28,25 @@ Get-FileHash .\WoxRust-1.1.0-windows-x64.zip -Algorithm SHA256
 
 首次启动默认显示搜索框，支持拖动空白搜索栏和右键编辑。按 **Ctrl + Alt + Space** 唤起，右键点击搜索框，选择 **设置**。需要拼音搜索时按 **F2** 开启。文件混搜需要另行运行 [Everything](https://www.voidtools.com/) 并将 x64 SDK 的 `Everything64.dll` 放在程序旁边。程序搜索、计算和目录导航可以独立使用。
 
+## v1.2.0 发布候选版
+
+上方下载链接指向已发布的稳定版。以下功能已进入本地 v1.2.0 候选版。
+
+**找程序**　按 F2 开启拼音后试试 `微xin`、`wei信`。英文名称支持轻量拼写纠错，例如 `chorme`。右键可以按关键词置顶或隐藏结果，输入 `:hidden` 恢复。关闭记录后暂停个性化排序。
+
+**找文件**　开启 Everything 后输入 `:file`，用方向键选择示例，按回车填入，再继续输入文件名。输入 `:es` 加空格可直接使用 Everything 语法。
+
+![文件搜索示例，可选择按时间、类型、目录和大小筛选](docs/images/file-help.png)
+
+| 想找什么 | 输入示例 |
+| --- | --- |
+| 工作目录及子目录中最近修改的文档 | `:file in:"D:\My Files" type:doc sort:-time` |
+| 只查当前目录中的源文件 | `:file parent:D:\Work ext:rs;toml` |
+| 先看最大的视频文件 | `:file type:video min:1gb sort:-size` |
+| 名称包含“项目”的目录 | `:es folder: 项目` |
+
+文件结果可拖出复制，右键可复制文件、名称或路径。按 **Ctrl + Shift + E** 在资源管理器中选中目标，按 **Ctrl + →** 在启动器中浏览所在目录。
+
 ## 试一试
 
 输入 `:sys`，按 **Alt + 2** 打开记事本。滚动后，数字快捷键跟随当前可见行。鼠标悬停只改变底色，按回车仍会打开键盘选中项。

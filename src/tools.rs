@@ -388,10 +388,38 @@ pub fn route(raw: &str, cfg: &crate::config::Config) -> Vec<Row> {
         return vec![];
     }
     if let Some(term) = crate::filters::request(q) {
+        if cfg.files && (term.is_empty() || term == "?") {
+            return [
+                ("文档 · 最新优先 / Documents", "type:doc sort:-time"),
+                ("图片 · 本周修改 / Pictures", "type:image modified:thisweek"),
+                (
+                    "视频 · 最大优先 / Videos",
+                    "type:video min:100mb sort:-size",
+                ),
+                (
+                    "目录范围 · 含子目录 / Recursive",
+                    r#"in:"C:\Program Files" type:app"#,
+                ),
+                (
+                    "当前目录 · 仅直接子项 / Direct children",
+                    r#"parent:C:\Windows sort:name"#,
+                ),
+                ("自定义扩展名 / Extensions", "ext:rs;toml sort:path"),
+                ("目录 · 按名称排序 / Folders", "type:folder sort:name"),
+            ]
+            .into_iter()
+            .map(|(title, query)| {
+                let raw = format!(":file {query}");
+                (
+                    title.into(),
+                    raw.clone(),
+                    Action::Restore(format!("{raw} ")),
+                )
+            })
+            .collect();
+        }
         let note = if !cfg.files {
             "文件搜索已关闭 / File search disabled"
-        } else if term.is_empty() {
-            ":file type:pdf in:C:\\Work min:1mb sort:-time"
         } else {
             match crate::filters::compile(term) {
                 Ok(_) => return vec![],
