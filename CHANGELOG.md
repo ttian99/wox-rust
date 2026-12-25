@@ -1,6 +1,12 @@
 # 更新日志
 
-## v1.4.0（发布候选版）
+## [v1.4.0](https://github.com/ttian99/wox-rust/releases/tag/v1.4.0)
+
+**Windows x64** · [ZIP 免安装版](https://github.com/ttian99/wox-rust/releases/download/v1.4.0/WoxRust-1.4.0-windows-x64.zip) · [MSI 安装版](https://github.com/ttian99/wox-rust/releases/download/v1.4.0/WoxRust-1.4.0-windows-x64.msi) · [完整变更](https://github.com/ttian99/wox-rust/compare/v1.3.0...v1.4.0)
+
+**官方示例插件** · [Count 字数统计](https://github.com/ttian99/wox-rust/releases/download/v1.4.0/count-1.0.0.zip) · [Echo 文本回显](https://github.com/ttian99/wox-rust/releases/download/v1.4.0/echo-1.0.0.zip) · [PyEcho Python 示例](https://github.com/ttian99/wox-rust/releases/download/v1.4.0/pyecho-1.0.0.zip)
+
+下载插件 ZIP 后，在设置 → 插件 → 文件 / ZIP 中选择文件，核实来源后启用并保存。
 
 - 新增插件清单和本地 ZIP 安装。支持独立配置编辑、可选升级迁移和单版本卸载。
 - 启用前展示权限和 EXE 指纹，运行前校验文件变化。已有插件请先保存设置并重新确认来源。插件拥有当前用户权限，无沙箱。

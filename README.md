@@ -1,6 +1,6 @@
 # Wox Rust
 
-**[下载 v1.3.0](https://github.com/ttian99/wox-rust/releases/tag/v1.3.0)** · Windows x64 · 解压后约 2.82 MiB · [更新日志](CHANGELOG.md) · [MIT](LICENSE)
+**[下载 v1.4.0](https://github.com/ttian99/wox-rust/releases/tag/v1.4.0)** · Windows x64 · 解压后约 2.91 MiB · [更新日志](CHANGELOG.md) · [MIT](LICENSE)
 
 Windows x64 上的轻量启动器，使用 Rust 和原生 Win32 界面实现。按 **Ctrl + Alt + Space** 唤起搜索框，输入程序名、拼音或文件名，回车打开。输入中文冒号 `：` 或英文冒号 `:` 可以浏览全部快捷入口。
 
@@ -13,24 +13,26 @@ Windows x64 上的轻量启动器，使用 Rust 和原生 Win32 界面实现。�
 
 ## 下载与升级
 
-| 下载 v1.3.0 | 启动方法 | 校验文件 |
+| 下载 v1.4.0 | 启动方法 | 校验文件 |
 | --- | --- | --- |
-| [ZIP 免安装版](https://github.com/ttian99/wox-rust/releases/download/v1.3.0/WoxRust-1.3.0-windows-x64.zip) | 完整解压到固定目录，运行 `wox-rust.exe`。 | [ZIP SHA-256](https://github.com/ttian99/wox-rust/releases/download/v1.3.0/WoxRust-1.3.0-windows-x64.zip.sha256) |
-| [MSI 安装版](https://github.com/ttian99/wox-rust/releases/download/v1.3.0/WoxRust-1.3.0-windows-x64.msi) | 安装到当前用户目录，从开始菜单打开 **Wox Rust**。 | [MSI SHA-256](https://github.com/ttian99/wox-rust/releases/download/v1.3.0/WoxRust-1.3.0-windows-x64.msi.sha256) |
+| [ZIP 免安装版](https://github.com/ttian99/wox-rust/releases/download/v1.4.0/WoxRust-1.4.0-windows-x64.zip) | 完整解压到固定目录，运行 `wox-rust.exe`。 | [ZIP SHA-256](https://github.com/ttian99/wox-rust/releases/download/v1.4.0/WoxRust-1.4.0-windows-x64.zip.sha256) |
+| [MSI 安装版](https://github.com/ttian99/wox-rust/releases/download/v1.4.0/WoxRust-1.4.0-windows-x64.msi) | 安装到当前用户目录，从开始菜单打开 **Wox Rust**。 | [MSI SHA-256](https://github.com/ttian99/wox-rust/releases/download/v1.4.0/WoxRust-1.4.0-windows-x64.msi.sha256) |
 
 **升级前**请退出托盘中的旧实例，并备份 `%LOCALAPPDATA%\WoxRust`。两个版本共用这份数据。ZIP 用户建议解压到新目录，避免残留文件。GitHub 的 **Source code** 压缩包需自行编译。
 
 程序和安装包未签名。可在下载目录执行以下命令，将结果与对应的校验文件比较。
 
 ```powershell
-Get-FileHash .\WoxRust-1.3.0-windows-x64.zip -Algorithm SHA256
+Get-FileHash .\WoxRust-1.4.0-windows-x64.zip -Algorithm SHA256
 ```
 
 首次启动默认显示搜索框，支持拖动空白搜索栏和右键编辑。按 **Ctrl + Alt + Space** 唤起，右键点击搜索框，选择 **设置**。需要拼音搜索时按 **F2** 开启。文件混搜需要另行运行 [Everything](https://www.voidtools.com/) 并将 x64 SDK 的 `Everything64.dll` 放在程序旁边。程序搜索、计算和目录导航可以独立使用。
 
-## v1.4.0 插件管理（候选版）
+## v1.4.0 插件管理
 
-下载区仍为 v1.3.0。使用候选版时，从设置 → 插件 → 文件 / ZIP 安装可信的[本地示例](examples/plugins/README.md)。启用并保存后，输入 `:plug count 你好 🦀` 统计字符和字节。已有插件需重新保存设置并确认来源。
+官方示例插件下载 · [Count 字数统计](https://github.com/ttian99/wox-rust/releases/download/v1.4.0/count-1.0.0.zip) · [Echo 文本回显](https://github.com/ttian99/wox-rust/releases/download/v1.4.0/echo-1.0.0.zip) · [PyEcho Python 示例](https://github.com/ttian99/wox-rust/releases/download/v1.4.0/pyecho-1.0.0.zip)
+
+下载插件 ZIP 后，从设置 → 插件 → 文件 / ZIP 安装可信的[本地示例](examples/plugins/README.md)。启用并保存后，输入 `:plug count 你好 🦀` 统计字符和字节。已有插件需重新保存设置并确认来源。
 
 ![插件管理](docs/images/plugins.png)
 
@@ -118,7 +120,7 @@ cargo clippy --locked --all-targets -- -D warnings
 
 - 配置和历史位于 `%LOCALAPPDATA%\WoxRust`。**F6** 暂停或恢复记录，**F7** 确认后清空历史、使用次数及查询偏好。
 - 剪贴板历史默认关闭，开启后默认只在内存中保留 30 条文本。v1.3.0 可在“隐私与历史”中单独启用加密保存、过期清理、来源排除及 Ctrl+Alt+V。详见[剪贴板使用说明](docs/guide.md#clipboard)。
-- CMD 和外部插件会执行本机代码。插件默认未配置，没有沙箱，仅启用可信插件。v1.4.0 候选版可安装本地 ZIP，支持配置编辑、升级迁移、运行日志和启动前 SHA-256 校验。详见[插件协议和示例](docs/plugins.md)。
+- CMD 和外部插件会执行本机代码。插件默认未配置，没有沙箱，仅启用可信插件。v1.4.0 可安装本地 ZIP，支持配置编辑、升级迁移、运行日志和启动前 SHA-256 校验。详见[插件协议和示例](docs/plugins.md)。
 
 <details>
 <summary>查看隐私与历史设置</summary>
