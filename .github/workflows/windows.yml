@@ -48,7 +48,7 @@ jobs:
             target/package/*.sha256
 
   draft:
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && vars.WOX_CI_DRAFT == 'true'
     needs: build
     runs-on: windows-2022
     timeout-minutes: 10
