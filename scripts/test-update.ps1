@@ -9,11 +9,11 @@ function Assert-Verification([int]$Expected){
 }
 try{
     $env:WOX_MODE='verify'
-    $env:WOX_VERSION='1.5.0'
+    $env:WOX_VERSION='1.5.1'
     $env:WOX_STAGE=$stage
     $env:WOX_MODULUS=[Convert]::ToBase64String($rsa.ExportParameters($false).Modulus)
     foreach($ext in 'zip','msi'){
-        $env:WOX_PACKAGE="WoxRust-1.5.0-windows-x64.$ext"
+        $env:WOX_PACKAGE="WoxRust-1.5.1-windows-x64.$ext"
         $path=Join-Path $stage $env:WOX_PACKAGE
         [IO.File]::WriteAllText($path,'fixture')
         $env:WOX_SIZE='7'

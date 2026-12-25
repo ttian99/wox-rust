@@ -8,19 +8,27 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   build:
     runs-on: windows-2022
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
       - name: Prepare locked dependencies and verified SDK
+        env:
+          GH_TOKEN: ${{ github.token }}
         shell: pwsh
         run: |
-          rustup component add rustfmt clippy
+          rustup show active-toolchain
+          if ($LASTEXITCODE) { throw 'Toolchain installation failed' }
+          rustc --version
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            ./scripts/check-release-ci.ps1 -Commit $env:GITHUB_SHA -Tag $env:GITHUB_REF_NAME
+          }
           cargo fetch --locked --target x86_64-pc-windows-msvc
           New-Item -ItemType Directory -Force target | Out-Null
           Invoke-WebRequest https://www.voidtools.com/Everything-SDK.zip -OutFile target/sdk.zip
@@ -38,7 +46,9 @@ jobs:
         run: |
           $base=(Get-Item target/package/*.zip).FullName -replace '\.zip$',''
           ./scripts/test-portable-update.ps1 -Base $base
-      - uses: actions/upload-artifact@v4
+          ./scripts/verify-installer.ps1 -Directory $base
+          git rev-parse HEAD | Set-Content target/package/commit.txt -Encoding ascii
+      - uses: actions/upload-artifact@v6
         with:
           name: windows-x64
           if-no-files-found: error
@@ -46,6 +56,8 @@ jobs:
             target/package/*.zip
             target/package/*.msi
             target/package/*.sha256
+            target/package/*.csv
+            target/package/commit.txt
 
   draft:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && vars.WOX_CI_DRAFT == 'true'
@@ -55,10 +67,10 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           name: windows-x64
           path: target/package

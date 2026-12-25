@@ -1,5 +1,5 @@
 # Read-only checks. Does not register or uninstall an MSI.
-param([string]$Previous='1.4.0',[string]$Current='1.5.0')
+param([string]$Previous='1.5.0',[string]$Current='1.5.1')
 $ErrorActionPreference='Stop'
 $installer=New-Object -ComObject WindowsInstaller.Installer
 function Read-Column($Database,$Query) {
