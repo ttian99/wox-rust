@@ -341,7 +341,7 @@ pub(super) unsafe fn tile(h: HWND, item: &DRAWITEMSTRUCT) {
     } else {
         (id - 160) as u8
     };
-    let theme = crate::ui::palette(index);
+    let mut theme = crate::ui::palette(index);
     let active = index == selected();
     SetDCBrushColor(dc, c.bg);
     FillRect(dc, &r, GetStockObject(DC_BRUSH));
@@ -364,12 +364,15 @@ pub(super) unsafe fn tile(h: HWND, item: &DRAWITEMSTRUCT) {
         )
     };
     if id == 173 {
+        let radius = px(2 * text(h, 221).parse::<i32>().unwrap_or(8).clamp(0, 16));
+        let alpha = text(h, 38).parse::<u32>().unwrap_or(100).clamp(70, 100);
+        theme = crate::themes::preview(theme, &text(h, 220), alpha, c.side);
         let width = text(h, 36).parse::<i32>().unwrap_or(800).clamp(480, 1200);
         let inset = (r.right - r.left) * (1200 - width) / 3000;
         InflateRect(&mut r, -inset, 0);
-        panel::pill(dc, r, px(12), c.edge);
+        panel::pill(dc, r, radius, theme.edge);
         InflateRect(&mut r, -1, -1);
-        panel::pill(dc, r, px(12), theme.bg);
+        panel::pill(dc, r, radius, theme.bg);
         let q = RECT {
             left: r.left + px(5),
             right: r.right - px(5),
@@ -480,25 +483,98 @@ pub(super) unsafe fn sync_bar(h: HWND, id: i32) {
 pub(super) unsafe fn search(h: HWND, next: bool) {
     let input = text(h, 66).trim().to_lowercase();
     if input.is_empty() {
+        clear_match(h);
         footer_hint(h, false);
         return;
     }
-    let current = (0..PAGES.len())
-        .find(|i| GetWindowLongPtrW(GetDlgItem(h, 40 + *i as i32), GWLP_USERDATA) != 0)
-        .unwrap_or(0);
-    let start = if next { current + 1 } else { 0 };
-    for i in (start..start + PAGES.len()).map(|i| i % PAGES.len()) {
-        if std::iter::once(40 + i as i32)
-            .chain(PAGES[i].iter().copied())
-            .any(|id| text(h, id).to_lowercase().contains(&input))
-        {
-            page(h, 40 + i);
-            return;
+    let mut matches = Vec::new();
+    for (i, ids) in PAGES.iter().enumerate() {
+        for id in ids.iter().copied().chain([40 + i as i32]) {
+            if !text(h, id).to_lowercase().contains(&input) {
+                continue;
+            }
+            let target = match id {
+                70 => 10,
+                71 => 11,
+                72 => 12,
+                73 => 190,
+                194 => 193,
+                195 => 20,
+                74 => 24,
+                75 => 31,
+                76 => 32,
+                77 => 33,
+                79 => 110,
+                80 => 111,
+                120 => 112,
+                81 => 35,
+                82..=84 => id - 46,
+                85 => 219,
+                86 => 90,
+                87 => 91,
+                88 => 92,
+                138 => 130,
+                139 => 131,
+                140 => 132,
+                222 => 220,
+                223 => 221,
+                228 => 229,
+                230 => 231,
+                78 => 226,
+                89 => 91,
+                121 => 112,
+                234 => 233,
+                235 => 236,
+                150 => 23,
+                151 => 50,
+                208 => 209,
+                152 => 212,
+                153 => 51,
+                200..=205 => id - 176,
+                _ => id,
+            };
+            if !matches.contains(&(i, target)) {
+                matches.push((i, target));
+            }
         }
     }
+    if !matches.is_empty() {
+        let index = if next && MATCH.get() != 0 {
+            matches
+                .iter()
+                .position(|x| x.1 == MATCH.get())
+                .map_or(0, |i| {
+                    if GetFocus() == GetDlgItem(h, 66) {
+                        i
+                    } else {
+                        (i + 1) % matches.len()
+                    }
+                })
+        } else {
+            0
+        };
+        let (i, id) = matches[index];
+        page(h, 40 + i);
+        MATCH.set(id);
+        let ctrl = GetDlgItem(h, id);
+        reveal(h, ctrl);
+        InvalidateRect(h, null(), 1);
+        if next {
+            SetFocus(ctrl);
+        }
+        return;
+    }
+    MATCH.set(0);
+    InvalidateRect(h, null(), 1);
     footer_hint(h, true);
 }
+pub(super) unsafe fn clear_match(h: HWND) {
+    if MATCH.replace(0) != 0 {
+        InvalidateRect(h, null(), 1);
+    }
+}
 pub(super) fn reset() {
+    MATCH.set(0);
     ITEMS.with_borrow_mut(Vec::clear);
 }
 pub(super) fn selected() -> u8 {
@@ -550,11 +626,89 @@ pub(super) unsafe fn register(
         }
     }
 }
+thread_local! {
+    static SCROLLING:Cell<bool>=const{Cell::new(false)};
+    static MATCH:Cell<i32>=const{Cell::new(0)};
+}
+unsafe fn axis(h: HWND, bar: i32, size: i32, min: i32) -> i32 {
+    let mut info: SCROLLINFO = std::mem::zeroed();
+    info.cbSize = std::mem::size_of::<SCROLLINFO>() as _;
+    info.fMask = SIF_RANGE | SIF_PAGE;
+    info.nMax = min - 1;
+    info.nPage = size.max(1) as _;
+    SetScrollInfo(h, bar, &info, 1);
+    GetScrollPos(h, bar)
+}
+pub(super) unsafe fn scroll_page(h: HWND, bar: i32, code: usize) {
+    let mut info: SCROLLINFO = std::mem::zeroed();
+    info.cbSize = std::mem::size_of::<SCROLLINFO>() as _;
+    info.fMask = SIF_ALL;
+    GetScrollInfo(h, bar, &mut info);
+    let step = GetDpiForWindow(h) as i32 / 3;
+    let n = match code & 65535 {
+        0 => info.nPos - step,
+        1 => info.nPos + step,
+        2 => info.nPos - info.nPage as i32,
+        3 => info.nPos + info.nPage as i32,
+        4 | 5 => info.nTrackPos,
+        6 => 0,
+        7 => info.nMax,
+        _ => return,
+    };
+    SetScrollPos(h, bar, n, 1);
+    layout(h);
+}
+pub(super) unsafe fn reveal(h: HWND, child: HWND) {
+    if child == GetDlgItem(h, 66) {
+        SetScrollPos(h, SB_VERT, 0, 1);
+        layout(h);
+    }
+    let mut r = std::mem::zeroed();
+    let mut client = std::mem::zeroed();
+    GetClientRect(h, &mut client);
+    GetWindowRect(child, &mut r);
+    MapWindowPoints(null_mut(), h, (&mut r as *mut RECT).cast(), 2);
+    let mut moved = false;
+    for (bar, start, end, limit) in [
+        (SB_VERT, r.top, r.bottom, client.bottom),
+        (SB_HORZ, r.left, r.right, client.right),
+    ] {
+        let delta = if start < 0 {
+            start - 6
+        } else if end > limit {
+            end - limit + 6
+        } else {
+            0
+        };
+        if delta != 0 {
+            SetScrollPos(h, bar, GetScrollPos(h, bar) + delta, 1);
+            moved = true;
+        }
+    }
+    if moved {
+        layout(h)
+    }
+}
 pub(super) unsafe fn layout(h: HWND) {
+    if SCROLLING.replace(true) {
+        return;
+    }
     let mut r = std::mem::zeroed();
     GetClientRect(h, &mut r);
     let d = GetDpiForWindow(h) as i32;
     let px = |v: i32| v * d / 96;
+    // Scroll the entire logical canvas, including navigation and the save buttons.
+    let min_width = px(780);
+    let min_height = px(590);
+    let mut dx = 0;
+    let mut sy = 0;
+    for _ in 0..3 {
+        dx = axis(h, SB_HORZ, r.right, min_width);
+        sy = axis(h, SB_VERT, r.bottom, min_height);
+        GetClientRect(h, &mut r);
+    }
+    r.right = r.right.max(min_width);
+    r.bottom = r.bottom.max(min_height);
     let x = |v: i32| px(176 + 24) + (v - 24) * (r.right - px(176 + 48)) / 572;
     let dy = (r.bottom - px(528)).max(0);
     let items = ITEMS.with_borrow(|v| v.clone());
@@ -585,7 +739,8 @@ pub(super) unsafe fn layout(h: HWND) {
                 if matches!(id, 90 | 110 | 130) {
                     height += dy;
                 }
-                if matches!(id,4|80|87|88|89|91..=97|111..=116|120|121|131..=137|139|140) {
+                if matches!(id,4|80|87|88|89|91..=97|111..=116|120|121|131..=137|139|140|228..=231|232)
+                {
                     top += dy;
                 }
                 (x(b.left), x(b.right) - x(b.left))
@@ -600,8 +755,9 @@ pub(super) unsafe fn layout(h: HWND) {
             }
             height = px(32);
         }
-        MoveWindow(ctrl, left, top, width, height, 1);
+        MoveWindow(ctrl, left - dx, top - sy, width, height, 1);
     }
+    SCROLLING.set(false);
     InvalidateRect(h, null(), 1);
 }
 unsafe fn label(dc: HDC, mut r: RECT, value: &str, color: u32, flags: u32) {
@@ -1191,16 +1347,25 @@ pub(super) unsafe fn background(h: HWND, dc: HDC) {
     let c = THEME.get();
     SetDCBrushColor(dc, c.side);
     FillRect(dc, &r, GetStockObject(DC_BRUSH));
-    r.left = px(176);
+    r.left = px(176) - GetScrollPos(h, SB_HORZ);
     SetDCBrushColor(dc, c.bg);
     FillRect(dc, &r, GetStockObject(DC_BRUSH));
     let mut card = RECT {
         left: r.left + px(10),
-        top: px(68),
-        right: r.right - px(10),
-        bottom: r.bottom - px(66),
+        top: px(68) - GetScrollPos(h, SB_VERT),
+        right: r.right.max(px(780)) - px(10) - GetScrollPos(h, SB_HORZ),
+        bottom: r.bottom.max(px(590)) - px(66) - GetScrollPos(h, SB_VERT),
     };
     panel::pill(dc, card, px(16), c.edge);
     InflateRect(&mut card, -1, -1);
     panel::pill(dc, card, px(16), c.bg);
+    if MATCH.get() != 0 {
+        let mut area: RECT = std::mem::zeroed();
+        if GetWindowRect(GetDlgItem(h, MATCH.get()), &mut area) != 0 {
+            MapWindowPoints(null_mut(), h, (&mut area as *mut RECT).cast(), 2);
+            InflateRect(&mut area, px(3), px(3));
+            SetDCBrushColor(dc, c.accent);
+            FrameRect(dc, &area, GetStockObject(DC_BRUSH));
+        }
+    }
 }

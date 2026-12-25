@@ -77,16 +77,16 @@ const PAGES: [&[i32]; 9] = [
     &[
         24, 25, 26, 27, 28, 29, 74, 200, 201, 202, 203, 204, 205, 206, 207,
     ],
-    &[31, 32, 33, 34, 75, 76, 77, 78, 215, 216, 217, 218],
-    &[4, 79, 80, 110, 111, 112, 113, 114, 116, 120, 121],
+    &[31, 32, 33, 34, 75, 76, 77, 78, 215, 216, 217, 218, 226, 227],
+    &[4, 79, 80, 110, 111, 112, 113, 114, 116, 120, 121, 228, 229],
     &[
         35, 81, 36, 37, 38, 82, 83, 84, 85, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170,
-        171, 172, 173, 174, 180, 181, 182, 183, 219,
+        171, 172, 173, 174, 180, 181, 182, 183, 219, 220, 221, 222, 223, 224, 225,
     ],
-    &[86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97],
-    &[130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140],
-    &[23, 50, 150, 151, 208, 209, 210, 211],
-    &[3, 51, 52, 53, 152, 153, 212, 213, 214],
+    &[86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 230, 231],
+    &[130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 232],
+    &[23, 50, 150, 151, 208, 209, 210, 211, 233, 234],
+    &[3, 51, 52, 53, 152, 153, 212, 213, 214, 235, 236],
 ];
 unsafe fn cycle_page(h: HWND, backward: bool) {
     let n = PAGES.len();
@@ -98,6 +98,10 @@ unsafe fn cycle_page(h: HWND, backward: bool) {
     SetFocus(GetDlgItem(h, id as i32));
 }
 unsafe fn page(h: HWND, id: usize) {
+    view::clear_match(h);
+    if id == 48 {
+        diagnostics(h, false);
+    }
     footer_hint(h, false);
     windows_sys::Win32::UI::Shell::DragAcceptFiles(h, (id == 42) as i32);
     for (i, controls) in PAGES.iter().enumerate() {
@@ -182,11 +186,61 @@ const PLUGIN: Editor = Editor {
 const WEB: Editor = Editor { base: 110, raw: 30 };
 impl Editor {
     unsafe fn list(self, h: HWND) {
-        SendDlgItemMessageW(h, self.base, LB_RESETCONTENT, 0, 0);
-        for line in lines(&text(h, self.raw)) {
-            SendDlgItemMessageW(h, self.base, LB_ADDSTRING, 0, wide(&line).as_ptr() as _);
-        }
+        self.filter(h);
         self.reset(h)
+    }
+    unsafe fn draft(self, h: HWND) -> bool {
+        let e = self;
+        let key = text(h, e.base + 1);
+        let value = text(h, e.base + 2);
+        let selected = SendDlgItemMessageW(h, e.base, LB_GETCURSEL, 0, 0);
+        if selected < 0 {
+            return !key.is_empty() || !value.is_empty();
+        }
+        let prefix = if e.raw != 129 {
+            ""
+        } else if checked(h, 137) {
+            "+"
+        } else {
+            "-"
+        };
+        let expected = format!("{prefix}{key} {value}");
+        lines(&text(h, e.raw)).get(e.index(h)) != Some(&expected)
+    }
+    unsafe fn index(self, h: HWND) -> usize {
+        let selected = SendDlgItemMessageW(h, self.base, LB_GETCURSEL, 0, 0);
+        if selected < 0 {
+            usize::MAX
+        } else {
+            SendDlgItemMessageW(h, self.base, LB_GETITEMDATA, selected as _, 0) as usize
+        }
+    }
+    unsafe fn filter(self, h: HWND) {
+        let filter = match self.base {
+            110 => text(h, 229),
+            90 => text(h, 231),
+            _ => String::new(),
+        }
+        .trim()
+        .to_lowercase();
+        let current = self.index(h);
+        let keep = current != usize::MAX && self.draft(h);
+        SendDlgItemMessageW(h, self.base, LB_RESETCONTENT, 0, 0);
+        for (n, line) in lines(&text(h, self.raw)).iter().enumerate() {
+            if !(keep && n == current || line.to_lowercase().contains(&filter)) {
+                continue;
+            }
+            let row = SendDlgItemMessageW(h, self.base, LB_ADDSTRING, 0, wide(line).as_ptr() as _);
+            if row >= 0 {
+                SendDlgItemMessageW(h, self.base, LB_SETITEMDATA, row as _, n as _);
+                if n == current {
+                    SendDlgItemMessageW(h, self.base, LB_SETCURSEL, row as _, 0);
+                }
+            }
+        }
+        if current != usize::MAX && self.index(h) == usize::MAX {
+            self.reset(h);
+        }
     }
     unsafe fn reset(self, h: HWND) {
         SendDlgItemMessageW(h, self.base, LB_SETCURSEL, usize::MAX, 0);
@@ -205,7 +259,7 @@ impl Editor {
         Ok(())
     }
     unsafe fn edit(self, h: HWND, op: usize) -> Result<(), String> {
-        let index = SendDlgItemMessageW(h, self.base, LB_GETCURSEL, 0, 0) as usize;
+        let index = self.index(h);
         let mut all = lines(&text(h, self.raw));
         let (k, v) = (self.base + 1, self.base + 2);
         match op {
@@ -292,6 +346,8 @@ unsafe fn populate(h: HWND, c: &Config) {
         (33, c.index.exclude.join("\r\n")),
         (36, c.width.to_string()),
         (37, c.font.to_string()),
+        (220, c.colors.clone()),
+        (221, c.radius.to_string()),
         (219, c.path_font.to_string()),
         (38, c.opacity.to_string()),
         (39, c.aliases.clone()),
@@ -322,6 +378,202 @@ unsafe fn populate(h: HWND, c: &Config) {
         SendDlgItemMessageW(h, id, CB_SETCURSEL, n as _, 0);
     }
     repaint_theme(h, c.theme);
+}
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ThemeFile {
+    version: u8,
+    theme: u8,
+    colors: String,
+    width: i32,
+    font: i32,
+    path_font: i32,
+    opacity: u8,
+    radius: i32,
+}
+impl ThemeFile {
+    fn validate(&self) -> Result<(), String> {
+        if self.version != 1 {
+            return Err("Unsupported theme version".into());
+        }
+        Config {
+            theme: self.theme,
+            colors: self.colors.clone(),
+            width: self.width,
+            font: self.font,
+            path_font: self.path_font,
+            opacity: self.opacity,
+            radius: self.radius,
+            ..Default::default()
+        }
+        .validate()
+    }
+}
+type DirectoryCheck = (String, std::sync::mpsc::Receiver<Vec<usize>>);
+thread_local! {static CHECK:std::cell::RefCell<Option<DirectoryCheck>>=const{std::cell::RefCell::new(None)};}
+unsafe fn check_dirs(h: HWND) {
+    if CHECK.with_borrow(Option::is_some) {
+        return;
+    }
+    let raw = text(h, 31);
+    let input = raw.clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    CHECK.replace(Some((raw, rx)));
+    SetDlgItemTextW(h, 227, w!("检查中… / Checking…"));
+    std::thread::spawn(move || {
+        let invalid = input
+            .lines()
+            .enumerate()
+            .filter_map(|(i, s)| {
+                let path = std::path::Path::new(s.trim());
+                (!s.trim().is_empty() && (!path.is_absolute() || path.read_dir().is_err()))
+                    .then_some(i + 1)
+            })
+            .collect();
+        let _ = tx.send(invalid);
+    });
+}
+unsafe fn diagnostics(h: HWND, details: bool) {
+    let en = panel::appearance(|c| c.english);
+    let state = panel::source_status(en);
+    let sdk = std::env::current_exe().is_ok_and(|p| p.with_file_name("Everything64.dll").is_file());
+    let log = std::fs::metadata(crate::worker::home().join("crash.log")).map_or(0, |m| m.len());
+    let status = |ok| match (ok, en) {
+        (true, true) => "OK",
+        (true, false) => "正常",
+        (false, true) => "Unavailable",
+        (false, false) => "不可用",
+    };
+    let basic = format!(
+        "Windows {}  ·  {} DPI  ·  MIT\r\n{state}",
+        std::env::consts::ARCH,
+        GetDpiForWindow(h)
+    );
+    if text(h, 235) != basic {
+        SetDlgItemTextW(h, 235, wide(&basic).as_ptr());
+    }
+    if details {
+        let info = format!(
+            "Wox Rust v{}\r\n{basic}\r\nHotkey: {}\r\nEverything64.dll: {}\r\ncrash.log: {log} bytes\r\nConfig schema: {}",
+            env!("CARGO_PKG_VERSION"),
+            status(bound()),
+            status(sdk),
+            panel::appearance(|cfg| cfg.version)
+        );
+        MessageBoxW(h, wide(&info).as_ptr(), w!("诊断 / Diagnostics"), MB_OK);
+    }
+}
+thread_local! {
+    static PLUGIN_VERSION:std::cell::RefCell<Option<(String,String)>>=const{std::cell::RefCell::new(None)};
+}
+unsafe fn plugin_status(h: HWND) {
+    let path = text(h, 132);
+    let msg = if path.is_empty() {
+        "选择插件查看版本与上次运行结果 / Select a plugin".into()
+    } else if crate::plugins::parse(&format!("-probe {path}")).is_err()
+        || !std::path::Path::new(&path).is_file()
+    {
+        "EXE 不存在或路径无效 / Missing or invalid EXE".into()
+    } else {
+        let version = PLUGIN_VERSION.with_borrow_mut(|entry| {
+            if let Some((last, version)) = entry.as_ref() {
+                if last == &path {
+                    return version.clone();
+                }
+            }
+            let version = crate::plugins::version(&path).unwrap_or_else(|| "—".into());
+            *entry = Some((path.clone(), version.clone()));
+            version
+        });
+        format!(
+            "{}  ·  Version {version}\r\n{}",
+            if checked(h, 137) {
+                "已启用 / Enabled"
+            } else {
+                "已停用 / Disabled"
+            },
+            crate::plugins::status(&path)
+        )
+    };
+    if text(h, 232) != msg {
+        SetDlgItemTextW(h, 232, wide(&msg).as_ptr());
+    }
+}
+unsafe fn checked_dirs(h: HWND) {
+    let result = CHECK.with_borrow(|c| {
+        c.as_ref()
+            .and_then(|(s, rx)| rx.try_recv().ok().map(|v| (s.clone(), v)))
+    });
+    if let Some((input, bad)) = result {
+        CHECK.replace(None);
+        let status = if input != text(h, 31) {
+            String::new()
+        } else if lines(&input).is_empty() {
+            "未配置目录 / No paths".into()
+        } else if bad.is_empty() {
+            "所有目录均可读取 / All paths readable".into()
+        } else {
+            format!("不可读或非绝对路径 / Invalid rows: {bad:?}")
+        };
+        SetDlgItemTextW(h, 227, wide(&status).as_ptr());
+    }
+}
+unsafe fn theme_file(h: HWND, export: bool) -> Result<(), String> {
+    let Some(file) = choose(h, export)? else {
+        return Ok(());
+    };
+    let path = std::path::PathBuf::from(file);
+    if export {
+        let file = ThemeFile {
+            version: 1,
+            theme: view::selected(),
+            colors: text(h, 220),
+            width: text(h, 36).parse().unwrap_or_default(),
+            font: text(h, 37).parse().unwrap_or_default(),
+            path_font: text(h, 219).parse().unwrap_or_default(),
+            opacity: text(h, 38).parse().unwrap_or_default(),
+            radius: text(h, 221).parse().unwrap_or(-1),
+        };
+        file.validate()?;
+        let path = path.join(format!(
+            "Wox-{:?}.theme.json",
+            windows::core::GUID::new().map_err(|e| e.to_string())?
+        ));
+        use std::io::Write;
+        std::fs::File::create_new(&path)
+            .and_then(|mut f| f.write_all(serde_json::to_string_pretty(&file)?.as_bytes()))
+            .map_err(|e| e.to_string())?;
+        MessageBoxW(
+            h,
+            wide(&path.to_string_lossy()).as_ptr(),
+            w!("已导出 / Exported"),
+            MB_OK,
+        );
+    } else {
+        use std::io::Read;
+        let mut data = Vec::new();
+        std::fs::File::open(path)
+            .and_then(|f| f.take(16385).read_to_end(&mut data))
+            .map_err(|e| e.to_string())?;
+        if data.len() > 16384 {
+            return Err("Theme exceeds 16 KiB".into());
+        }
+        let file: ThemeFile = serde_json::from_slice(&data).map_err(|e| e.to_string())?;
+        file.validate()?;
+        for (id, n) in [
+            (36, file.width),
+            (37, file.font),
+            (38, file.opacity as i32),
+            (219, file.path_font),
+            (221, file.radius),
+        ] {
+            SetDlgItemTextW(h, id, wide(&n.to_string()).as_ptr());
+        }
+        SetDlgItemTextW(h, 220, wide(&file.colors).as_ptr());
+        SendDlgItemMessageW(h, 35, CB_SETCURSEL, file.theme as _, 0);
+        repaint_theme(h, file.theme);
+    }
+    Ok(())
 }
 unsafe fn transfer(h: HWND, id: usize) -> Result<(), String> {
     use std::path::PathBuf;
@@ -375,6 +627,8 @@ unsafe fn read(h: HWND) -> Result<Config, String> {
         font: text(h, 37).parse().unwrap_or(0),
         path_font: text(h, 219).parse().unwrap_or(0),
         opacity: text(h, 38).parse().unwrap_or(0),
+        colors: text(h, 220).trim().to_owned(),
+        radius: text(h, 221).parse().unwrap_or(-1),
         theme: SendDlgItemMessageW(h, 35, CB_GETCURSEL, 0, 0) as u8,
         index: crate::catalog::Rules {
             folders: lines(&text(h, 31)),
@@ -471,8 +725,31 @@ unsafe fn repaint_theme(h: HWND, mode: u8) {
         RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN,
     );
 }
+unsafe fn dirty(h: HWND) -> bool {
+    let (saved, logging) = panel::config();
+    if read(h).as_ref() != Ok(&saved) || checked(h, 23) != logging {
+        return true;
+    }
+    [ALIAS, WEB, PLUGIN].iter().any(|e| e.draft(h))
+}
+unsafe fn close_settings(h: HWND) {
+    if !dirty(h)
+        || MessageBoxW(
+            h,
+            w!("放弃尚未保存的设置？\nDiscard unsaved changes?"),
+            w!("Wox Rust"),
+            MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING,
+        ) == IDYES
+    {
+        DestroyWindow(h);
+    }
+}
 unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
     match m {
+        WM_CLOSE => {
+            close_settings(h);
+            0
+        }
         WM_SETTINGCHANGE | WM_THEMECHANGED | WM_DWMCOLORIZATIONCOLORCHANGED => {
             let mode = SendDlgItemMessageW(h, 35, CB_GETCURSEL, 0, 0);
             if mode >= 0 {
@@ -509,9 +786,17 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
             let min = &mut *(b as *mut MINMAXINFO);
             let d = GetDpiForWindow(h) as i32;
             min.ptMinTrackSize = POINT {
-                x: 812 * d / 96,
-                y: 600 * d / 96,
+                x: 420 * d / 96,
+                y: 300 * d / 96,
             };
+            0
+        }
+        WM_VSCROLL | WM_HSCROLL if b == 0 => {
+            view::scroll_page(h, if m == WM_VSCROLL { SB_VERT } else { SB_HORZ }, a);
+            0
+        }
+        WM_MOUSEWHEEL => {
+            view::scroll_page(h, SB_VERT, usize::from(((a >> 16) as i16) < 0));
             0
         }
         WM_HSCROLL if !((b as HWND).is_null()) => {
@@ -590,7 +875,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
                 dc,
                 if disabled {
                     c.muted
-                } else if matches!(a, 94 | 114 | 134 | 210 | 211) && !down {
+                } else if matches!(a, 94 | 114 | 134 | 210 | 211 | 233) && !down {
                     if crate::themes::dark(c.bg) {
                         0x8888ff
                     } else {
@@ -646,6 +931,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
             GetStockObject(DC_BRUSH) as _
         }
         WM_TIMER if a == 1 => {
+            checked_dirs(h);
+            if GetWindowLongPtrW(GetDlgItem(h, 46), GWLP_USERDATA) != 0 {
+                plugin_status(h);
+            }
             if GetWindowLongPtrW(GetDlgItem(h, 41), GWLP_USERDATA) != 0 {
                 let state = panel::source_status(panel::appearance(|c| c.english));
                 if text(h, 206) != state {
@@ -668,6 +957,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
                     let mode = if a == 174 { 0 } else { (a & 65535) - 160 };
                     if a == 174 {
                         let def = Config::default();
+                        SetDlgItemTextW(h, 220, w!(""));
+                        SetDlgItemTextW(h, 221, w!("8"));
                         for (id, n) in [
                             (36, def.width),
                             (37, def.font),
@@ -679,6 +970,13 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
                     }
                     SendDlgItemMessageW(h, 35, CB_SETCURSEL, mode, 0);
                     view::select(h, mode as u8);
+                    Ok(())
+                }
+                220 | 221 if a >> 16 == EN_CHANGE as usize => {
+                    let ctrl = GetDlgItem(h, 173);
+                    if !ctrl.is_null() {
+                        InvalidateRect(ctrl, null(), 1);
+                    }
                     Ok(())
                 }
                 36..=38 | 219 if a >> 16 == EN_CHANGE as usize => {
@@ -724,10 +1022,14 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
                     SendMessageW(h, WM_TIMER, 1, 0);
                     Ok(())
                 }
-                210 | 211 => {
-                    let prompt = if a == 210 {
+                210 | 211 | 233 => {
+                    let prompt = if a == 233 {
                         w!(
-                            "立即清空搜索历史和学习排序？收藏和置顶将保留。\nClear history and learned rankings now? Favorites and pins are kept."
+                            "清除使用次数与查询偏好？历史、收藏和置顶保留。\nClear learned ranking only?"
+                        )
+                    } else if a == 210 {
+                        w!(
+                            "清空搜索和启动历史？学习排序仍保留查询偏好。\nClear search and launch history? Learned query preferences will remain."
                         )
                     } else {
                         w!(
@@ -741,7 +1043,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
                         MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING,
                     ) == IDYES
                     {
-                        panel::clear_history(a == 211);
+                        panel::clear_history(a == 211, a == 233);
                     }
                     Ok(())
                 }
@@ -766,13 +1068,31 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
                     }
                     Ok(())
                 }
+                229 | 231 if a >> 16 == EN_CHANGE as usize => {
+                    let editor = if a & 65535 == 229 { WEB } else { ALIAS };
+                    editor.filter(h);
+                    Ok(())
+                }
+                236 => {
+                    diagnostics(h, true);
+                    Ok(())
+                }
+                226 => {
+                    check_dirs(h);
+                    Ok(())
+                }
+                31 if a >> 16 == EN_CHANGE as usize => {
+                    SetDlgItemTextW(h, 227, w!(""));
+                    Ok(())
+                }
+                224 | 225 => theme_file(h, a == 225),
                 34 => browse(h),
                 51..=53 => transfer(h, a & 65535),
                 1 => save(h),
                 3 => import(h, false),
                 4 => import(h, true),
                 2 => {
-                    DestroyWindow(h);
+                    close_settings(h);
                     Ok(())
                 }
                 _ => Ok(()),
@@ -786,6 +1106,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
             for id in [61, 64, 73] {
                 DeleteObject(GetWindowLongPtrW(GetDlgItem(h, id), GWLP_USERDATA) as _);
             }
+            CHECK.replace(None);
+            PLUGIN_VERSION.replace(None);
             WINDOW.set(null_mut());
             DeleteObject(GetWindowLongPtrW(h, GWLP_USERDATA) as _);
             0
@@ -828,6 +1150,10 @@ pub unsafe fn dialog(msg: &MSG) -> bool {
             return true;
         }
     }
+    if msg.message == WM_KEYDOWN && msg.wParam == VK_F3 as usize && IsChild(h, msg.hwnd) != 0 {
+        view::search(h, true);
+        return true;
+    }
     if msg.message == WM_KEYDOWN
         && msg.hwnd == GetDlgItem(h, 66)
         && msg.wParam == VK_RETURN as usize
@@ -841,6 +1167,7 @@ pub unsafe fn dialog(msg: &MSG) -> bool {
     {
         match msg.wParam as u16 {
             VK_F => {
+                view::reveal(h, GetDlgItem(h, 66));
                 SetFocus(GetDlgItem(h, 66));
                 SendDlgItemMessageW(h, 66, 0xb1, 0, -1);
                 return true;
@@ -856,7 +1183,15 @@ pub unsafe fn dialog(msg: &MSG) -> bool {
             _ => {}
         }
     }
-    IsDialogMessageW(h, msg) != 0
+    let handled = IsDialogMessageW(h, msg) != 0;
+    if handled
+        && msg.message == WM_KEYDOWN
+        && msg.wParam == VK_TAB as usize
+        && IsChild(h, GetFocus()) != 0
+    {
+        view::reveal(h, GetFocus());
+    }
+    handled
 }
 pub unsafe fn show(owner: HWND) {
     if !WINDOW.get().is_null() {
@@ -925,7 +1260,7 @@ pub unsafe fn show(owner: HWND) {
         left: 0,
         top: 0,
         right: px(880),
-        bottom: px(588),
+        bottom: px(606),
     };
     windows_sys::Win32::UI::HiDpi::AdjustWindowRectExForDpi(&mut r, style, 0, 0, d as _);
     let width = (r.right - r.left).min(work.right - work.left);
@@ -1202,7 +1537,7 @@ pub unsafe fn show(owner: HWND) {
         34,
         0,
     );
-    SetTimer(h, 1, 2000, None);
+    SetTimer(h, 1, 400, None);
     add(
         3,
         "BUTTON",
@@ -1213,6 +1548,13 @@ pub unsafe fn show(owner: HWND) {
         32,
         0,
     );
+    for (id, title) in [
+        (228, label("筛选模板", "Filter templates")),
+        (230, label("筛选命令", "Filter commands")),
+    ] {
+        caption(id, title, 24, 401, 146);
+        add(id + 1, "EDIT", "", 174, 397, 422, 32, WS_BORDER | 128);
+    }
     let multi = WS_BORDER | WS_VSCROLL | 4 | 64 | 4096;
     caption(
         75,
@@ -1314,6 +1656,17 @@ pub unsafe fn show(owner: HWND) {
         30,
         0,
     );
+    add(
+        226,
+        "BUTTON",
+        label("检查目录", "Check paths"),
+        350,
+        410,
+        150,
+        30,
+        0,
+    );
+    caption(227, "", 24, 454, 572);
     add(217, "BUTTON", "−", 500, 221, 40, 30, 0);
     add(218, "BUTTON", "+", 548, 221, 40, 30, 0);
     let raw = add(30, "EDIT", &config::render(&c), 0, 0, 0, 0, multi);
@@ -1491,6 +1844,30 @@ pub unsafe fn show(owner: HWND) {
         WS_BORDER | 8192,
     );
     view::sync_bar(h, 219);
+    caption(
+        222,
+        label(
+            "背景 / 文字 / 强调色（#RRGGBB，空格分隔）",
+            "Background / text / accent (#RRGGBB × 3)",
+        ),
+        24,
+        454,
+        340,
+    );
+    caption(223, label("圆角 0–16", "Radius 0–16"), 370, 454, 90);
+    add(220, "EDIT", &c.colors, 24, 480, 330, 30, WS_BORDER | 128);
+    add(
+        221,
+        "EDIT",
+        &c.radius.to_string(),
+        370,
+        480,
+        70,
+        30,
+        WS_BORDER | 8192,
+    );
+    add(224, "BUTTON", label("导入", "Load"), 450, 480, 70, 30, 0);
+    add(225, "BUTTON", label("导出", "Export"), 526, 480, 70, 30, 0);
     let raw = add(39, "EDIT", &c.aliases, 0, 0, 0, 0, multi);
     ShowWindow(raw, SW_HIDE);
     caption(
@@ -1684,7 +2061,7 @@ pub unsafe fn show(owner: HWND) {
     add(
         210,
         "BUTTON",
-        label("清空历史和学习排序", "Clear history and ranking"),
+        label("清空历史", "Clear history"),
         24,
         344,
         250,
@@ -1729,6 +2106,53 @@ pub unsafe fn show(owner: HWND) {
         146,
         180,
         34,
+        0,
+    );
+    add(
+        232,
+        "STATIC",
+        label(
+            "选择插件查看版本与上次运行结果",
+            "Select a plugin for version and last result",
+        ),
+        24,
+        368,
+        572,
+        68,
+        0,
+    );
+    add(
+        233,
+        "BUTTON",
+        label("清除学习排序", "Reset ranking"),
+        24,
+        398,
+        250,
+        34,
+        0,
+    );
+    add(
+        234,
+        "STATIC",
+        label(
+            "仅清除查询偏好和使用次数。",
+            "Removes choices and usage counts only.",
+        ),
+        304,
+        398,
+        262,
+        52,
+        0,
+    );
+    add(235, "STATIC", "", 24, 202, 572, 54, 0);
+    add(
+        236,
+        "BUTTON",
+        label("查看诊断信息", "Diagnostics"),
+        24,
+        262,
+        200,
+        32,
         0,
     );
     caption(150, label("隐私与历史", "Privacy and history"), 24, 86, 540);
@@ -1798,6 +2222,101 @@ unsafe fn import(h: HWND, web: bool) -> Result<(), String> {
     Ok(())
 }
 
+#[test]
+fn plugin_details() {
+    let path = std::env::current_exe()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    crate::plugins::report(&path, "test failure");
+    assert_eq!(crate::plugins::status(&path), "test failure");
+    let system = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+        .join("System32")
+        .join("cmd.exe");
+    assert!(crate::plugins::version(&system.to_string_lossy()).is_some());
+}
+#[test]
+fn theme_only_transfer() {
+    let data = ThemeFile {
+        version: 1,
+        theme: 1,
+        colors: "#122333 #FFFFFF #ABDDEF".into(),
+        font: 17,
+        path_font: 12,
+        width: 800,
+        radius: 9,
+        opacity: 80,
+    };
+    let mut json = serde_json::to_value(data).unwrap();
+    let parsed: ThemeFile = serde_json::from_value(json.clone()).unwrap();
+    parsed.validate().unwrap();
+    json["radius"] = 17.into();
+    assert!(
+        serde_json::from_value::<ThemeFile>(json.clone())
+            .unwrap()
+            .validate()
+            .is_err()
+    );
+    json["plugins"] = "unsafe".into();
+    assert!(serde_json::from_value::<ThemeFile>(json).is_err());
+    assert!(crate::themes::parse("#222222 #333333 #FFFFFF").is_err());
+    assert!(crate::themes::parse("#000000 #FFFFFF 🧩").is_err());
+    let c = crate::themes::preview(crate::ui::LIGHT, "#123456 #FFFFFF #FFDDEE", 100, 0);
+    assert_eq!(c.bg, 0x563412);
+}
+#[test]
+fn filtered_editor_and_small_screen() {
+    unsafe {
+        show(null_mut());
+        let h = WINDOW.get();
+        assert!(!dirty(h));
+        page(h, 43);
+        SetDlgItemTextW(h, 229, w!("WIKI"));
+        assert_eq!(SendDlgItemMessageW(h, 110, LB_GETCOUNT, 0, 0), 1);
+        SendDlgItemMessageW(h, 110, LB_SETCURSEL, 0, 0);
+        WEB.edit(h, 0).unwrap();
+        assert_eq!(text(h, 111), "wiki");
+        SetDlgItemTextW(h, 111, w!("edited"));
+        SetDlgItemTextW(h, 229, w!("google"));
+        assert_eq!(text(h, 111), "edited");
+        WEB.edit(h, 3).unwrap();
+        let templates = read(h).unwrap().templates;
+        assert!(
+            templates.contains_key("g")
+                && templates.contains_key("edited")
+                && !templates.contains_key("wiki")
+        );
+        SetWindowPos(
+            h,
+            null_mut(),
+            0,
+            0,
+            530,
+            350,
+            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+        SetDlgItemTextW(h, 66, w!("圆角"));
+        assert_eq!(text(h, 61), text(h, 44));
+        assert!(GetScrollPos(h, SB_VERT) > 0);
+        assert!(GetScrollPos(h, SB_HORZ) > 0);
+        view::reveal(h, GetDlgItem(h, 66));
+        assert_eq!(GetScrollPos(h, SB_VERT), 0);
+        view::scroll_page(h, SB_VERT, 7);
+        assert!(GetScrollPos(h, SB_VERT) > 0);
+        page(h, 42);
+        SetDlgItemTextW(h, 31, w!("relative"));
+        check_dirs(h);
+        for _ in 0..100 {
+            checked_dirs(h);
+            if CHECK.with_borrow(Option::is_none) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(text(h, 227).contains("[1]"));
+        DestroyWindow(h);
+    }
+}
 #[test]
 fn layout_bounds() {
     unsafe {
@@ -1994,7 +2513,8 @@ fn preferences_roundtrip() {
         assert_eq!(read(h).unwrap().index.folders.len(), 2);
         SetDlgItemTextW(h, 32, w!("9"));
         assert!(read(h).is_err());
-        SendMessageW(h, WM_COMMAND, 2, 0);
+        assert!(dirty(h));
+        DestroyWindow(h);
         assert!(WINDOW.get().is_null());
         assert_eq!(panel::config().0, original);
     }

@@ -5,6 +5,8 @@ pub struct Config {
     pub version: u32,
     pub hotkey: String,
     pub theme: u8,
+    pub colors: String,
+    pub radius: i32,
     pub width: i32,
     pub font: i32,
     pub path_font: i32,
@@ -37,6 +39,8 @@ impl Default for Config {
             version: 1,
             hotkey: "Ctrl+Alt+Space".into(),
             theme: 0,
+            colors: String::new(),
+            radius: 8,
             width: crate::core::WIDTH,
             font: 17,
             path_font: 12,
@@ -130,6 +134,10 @@ pub fn hotkey(key: &str) -> Option<(u32, u32)> {
 }
 impl Config {
     pub fn validate(&self) -> Result<(), String> {
+        crate::themes::parse(&self.colors)?;
+        if !(0..=16).contains(&self.radius) {
+            return Err("圆角范围 / Radius 0–16".into());
+        }
         if self.placement > 2 || !(1..=100).contains(&self.clip_limit) {
             return Err(
                 "请检查窗口位置或剪贴板容量（1–100） / Invalid position or clipboard limit".into(),

@@ -7,7 +7,7 @@ use std::{
 #[derive(Default)]
 pub struct Records {
     pub launches: Vec<(String, String)>,
-    choices: HashMap<String, String>,
+    choices: Vec<(String, String)>,
     pub recent: Vec<String>,
     pub counts: HashMap<String, i32>,
     pub favorites: std::collections::BTreeMap<String, String>,
@@ -20,7 +20,8 @@ enum Change {
     Favorite(String, Option<String>),
     Pin(String, Option<String>),
     Disable(bool),
-    Clear,
+    ClearHistory,
+    ClearRanking,
 }
 #[test]
 fn upgrade_records() {
@@ -71,7 +72,7 @@ fn apply(db: &mut Connection, c: Change) -> Result<()> {
                 t.execute("INSERT OR REPLACE INTO choices VALUES(?,?)", params![q, id])?;
                 t.execute("DELETE FROM history WHERE n NOT IN (SELECT n FROM history ORDER BY n DESC LIMIT 200)",[])?;
                 t.execute(
-                    "DELETE FROM choices WHERE q NOT IN (SELECT q FROM history)",
+                    "DELETE FROM choices WHERE rowid NOT IN (SELECT rowid FROM choices ORDER BY rowid DESC LIMIT 200)",
                     [],
                 )?;
             }
@@ -101,9 +102,8 @@ fn apply(db: &mut Connection, c: Change) -> Result<()> {
                 [v],
             )?;
         }
-        Change::Clear => t.execute_batch(
-            "DELETE FROM history;DELETE FROM choices;DELETE FROM counts;DELETE FROM launches;",
-        )?,
+        Change::ClearHistory => t.execute_batch("DELETE FROM history;DELETE FROM launches;")?,
+        Change::ClearRanking => t.execute_batch("DELETE FROM choices;DELETE FROM counts;")?,
     }
     t.commit()
 }
@@ -127,7 +127,7 @@ impl Records {
             .query_map([], |r| r.get(0))?
             .collect::<Result<_>>()?;
         let choices = db
-            .prepare("SELECT q,id FROM choices")?
+            .prepare("SELECT q,id FROM choices ORDER BY rowid DESC LIMIT 200")?
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<Result<_>>()?;
         let counts = db
@@ -188,10 +188,10 @@ impl Records {
         if !q.is_empty() {
             self.recent.retain(|x| *x != q);
             self.recent.insert(0, q.clone());
-            self.choices.insert(q.clone(), id.into());
-            if self.recent.len() > 200 {
-                self.choices.remove(&self.recent.pop().unwrap());
-            }
+            self.recent.truncate(200);
+            self.choices.retain(|(key, _)| key != &q);
+            self.choices.insert(0, (q.clone(), id.into()));
+            self.choices.truncate(200);
         }
         let count = self.counts.entry(id.into()).or_default();
         *count = count.saturating_add(1);
@@ -201,7 +201,10 @@ impl Records {
         if self.disabled {
             None
         } else {
-            self.choices.get(q.trim())
+            self.choices
+                .iter()
+                .find(|(key, _)| key == q.trim())
+                .map(|(_, id)| id)
         }
     }
     pub fn toggle(&mut self) {
@@ -209,11 +212,18 @@ impl Records {
         self.send(Change::Disable(self.disabled))
     }
     pub fn clear(&mut self) {
+        self.clear_history();
+        self.clear_ranking();
+    }
+    pub fn clear_history(&mut self) {
         self.launches.clear();
         self.recent.clear();
+        self.send(Change::ClearHistory);
+    }
+    pub fn clear_ranking(&mut self) {
         self.choices.clear();
         self.counts.clear();
-        self.send(Change::Clear)
+        self.send(Change::ClearRanking)
     }
     pub fn favorite(&mut self, id: String, name: String) {
         let next = if self.favorites.remove(&id).is_some() {
@@ -271,6 +281,20 @@ fn restart() {
         assert_eq!(r.preferred(" ok ").unwrap(), "second");
         assert_eq!(r.counts["id"], 1);
         assert_eq!(r.pins["ok"], "id");
+        r.clear_history();
+        r.record("next", "new");
+    }
+    {
+        let mut r = load();
+        assert_eq!(r.recent, ["next"]);
+        assert_eq!(r.preferred("ok").unwrap(), "second");
+        r.clear_ranking();
+    }
+    {
+        let mut r = load();
+        assert!(r.preferred("ok").is_none() && r.counts.is_empty());
+        assert_eq!(r.recent, ["next"]);
+        assert_eq!(r.launches[0].0, "new");
         r.clear();
         r.pin("ok", "id");
     }

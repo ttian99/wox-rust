@@ -232,3 +232,58 @@ fn contract() {
     assert!(response(br#"{"items":[{"title":"test","text":"hi"}]}"#).is_ok());
     assert!(response(br#"{"items":[{"title":"test","text":"hi","command":"no"}]}"#).is_err());
 }
+
+static STATUS: std::sync::Mutex<BTreeMap<String, &'static str>> =
+    std::sync::Mutex::new(BTreeMap::new());
+pub fn status(path: &str) -> &'static str {
+    STATUS
+        .lock()
+        .ok()
+        .and_then(|map| map.get(path).copied())
+        .unwrap_or("未运行 / Not run")
+}
+pub fn report(path: &str, state: &'static str) {
+    if let Ok(mut map) = STATUS.lock() {
+        if map.len() >= 128 && !map.contains_key(path) {
+            map.pop_first();
+        }
+        map.insert(path.to_owned(), state);
+    }
+}
+pub fn version(path: &str) -> Option<String> {
+    use windows_sys::Win32::Storage::FileSystem::*;
+    let path: Vec<_> = path.encode_utf16().chain([0]).collect();
+    // Read the fixed version resource without starting the executable.
+    unsafe {
+        let n = GetFileVersionInfoSizeW(path.as_ptr(), std::ptr::null_mut());
+        if n == 0 || n > 4 * 1024 * 1024 {
+            return None;
+        }
+        let mut buf = vec![0u8; n as usize];
+        if GetFileVersionInfoW(path.as_ptr(), 0, n, buf.as_mut_ptr().cast()) == 0 {
+            return None;
+        }
+        let mut raw = std::ptr::null_mut();
+        let mut len = 0;
+        if VerQueryValueW(
+            buf.as_ptr().cast(),
+            windows_sys::core::w!("\\"),
+            &mut raw,
+            &mut len,
+        ) == 0
+            || raw.is_null()
+            || (len as usize) < std::mem::size_of::<VS_FIXEDFILEINFO>()
+        {
+            return None;
+        }
+        let info = raw.cast::<VS_FIXEDFILEINFO>().read_unaligned();
+        let (a, b) = (info.dwFileVersionMS, info.dwFileVersionLS);
+        Some(format!(
+            "{}.{}.{}.{}",
+            a >> 16,
+            a & 65535,
+            b >> 16,
+            b & 65535
+        ))
+    }
+}

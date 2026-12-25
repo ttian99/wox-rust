@@ -2505,6 +2505,20 @@ pub fn source_status(en: bool) -> String {
             (None, true) => "Not queried",
             (None, false) => "尚未查询",
         };
+        let (stage, count) = crate::catalog::progress();
+        if stage > 0 {
+            let source = if en {
+                ["", "Start menu", "Registry", "Store apps", "Folders"]
+            } else {
+                ["", "开始菜单", "注册表", "商店应用", "目录"]
+            };
+            return format!(
+                "{}  {stage}/4   ·   {}   ·   {count} {}",
+                if en { "Indexing" } else { "正在索引" },
+                source[stage],
+                if en { "found" } else { "项已发现" }
+            );
+        }
         let age = if p.busy {
             if en { "Indexing…" } else { "索引中…" }.to_owned()
         } else if let Some(t) = p.indexed_at {
@@ -2539,12 +2553,14 @@ pub fn rebuild_index() {
         }
     })
 }
-pub fn clear_history(clipboard: bool) {
+pub fn clear_history(clipboard: bool, ranking: bool) {
     PANEL.with_borrow_mut(|p| {
         if clipboard {
             p.clips = Default::default()
+        } else if ranking {
+            p.records.clear_ranking()
         } else {
-            p.records.clear()
+            p.records.clear_history()
         }
     });
 }

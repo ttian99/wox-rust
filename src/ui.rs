@@ -98,14 +98,19 @@ pub unsafe fn frame(h: HWND, c: Colors) {
 // need a client region. Windows owns the region after a successful call.
 unsafe fn corners(h: HWND) {
     use windows_sys::Win32::Graphics::Dwm::*;
-    let corner = DWMWCP_ROUND;
+    let radius = crate::panel::appearance(|cfg| cfg.radius);
+    let corner = if radius == 8 {
+        DWMWCP_ROUND
+    } else {
+        DWMWCP_DONOTROUND
+    };
     let native = DwmSetWindowAttribute(
         h,
         DWMWA_WINDOW_CORNER_PREFERENCE as _,
         (&corner as *const i32).cast(),
         4,
     ) >= 0;
-    if native && GetWindowLongW(h, GWL_EXSTYLE) as u32 & WS_EX_LAYERED == 0 {
+    if radius == 8 && native && GetWindowLongW(h, GWL_EXSTYLE) as u32 & WS_EX_LAYERED == 0 {
         if GetWindowRgnBox(h, &mut zeroed()) != 0 {
             SetWindowRgn(h, null_mut(), 1);
         }
@@ -115,7 +120,7 @@ unsafe fn corners(h: HWND) {
     if GetClientRect(h, &mut r) == 0 || r.right <= 0 || r.bottom <= 0 {
         return;
     }
-    let diameter = 16 * GetDpiForWindow(h) as i32 / 96;
+    let diameter = 2 * radius * GetDpiForWindow(h) as i32 / 96;
     let region = CreateRoundRectRgn(0, 0, r.right + 1, r.bottom + 1, diameter, diameter);
     if !region.is_null() && SetWindowRgn(h, region, 1) == 0 {
         DeleteObject(region);
@@ -124,7 +129,9 @@ unsafe fn corners(h: HWND) {
 unsafe fn update_theme(h: HWND) {
     use windows_sys::Win32::Graphics::Dwm::*;
     apply_opacity(h);
-    let mut c = palette(crate::panel::appearance(|cfg| cfg.theme));
+    let mut c = crate::panel::appearance(|cfg| {
+        crate::themes::preview(palette(cfg.theme), &cfg.colors, 100, 0)
+    });
     // Layered windows use the user's whole-window opacity instead of a backdrop.
     let blur = c.blur && crate::panel::appearance(|cfg| cfg.opacity == 100);
     let backdrop = if blur {

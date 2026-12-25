@@ -111,3 +111,66 @@ pub fn palette(mode: u8) -> Option<Colors> {
         ..base
     })
 }
+
+pub fn parse(raw: &str) -> Result<Option<[u32; 3]>, String> {
+    if raw.trim().is_empty() {
+        return Ok(None);
+    }
+    let invalid = "请填写三个颜色值 / Expected #RRGGBB #RRGGBB #RRGGBB";
+    let mut words = raw.split_whitespace();
+    let mut colors = [0; 3];
+    for c in &mut colors {
+        let hex = words
+            .next()
+            .and_then(|x| x.strip_prefix('#'))
+            .filter(|s| s.len() == 6 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+            .ok_or(invalid)?;
+        *c = rgb(u32::from_str_radix(hex, 16).map_err(|_| invalid)?);
+    }
+    if words.next().is_some() {
+        return Err(invalid.into());
+    }
+    if dark(colors[0]) == dark(colors[1]) {
+        return Err("请使用明暗不同的背景和文字 / Choose contrasting text".into());
+    }
+    Ok(Some(colors))
+}
+fn blend(a: u32, b: u32, percent: u32) -> u32 {
+    [0, 8, 16]
+        .into_iter()
+        .map(|s| (((a >> s & 255) * percent + (b >> s & 255) * (100 - percent)) / 100) << s)
+        .sum()
+}
+pub fn preview(mut c: Colors, raw: &str, alpha: u32, base: u32) -> Colors {
+    if let Ok(Some([bg, fg, accent])) = parse(raw) {
+        c.bg = bg;
+        c.input = bg;
+        c.text = fg;
+        c.query = fg;
+        c.accent = accent;
+        c.side = blend(accent, bg, 12);
+        c.selection = blend(accent, bg, 28);
+        c.active = fg;
+        c.highlight = accent;
+        c.subtitle = blend(fg, bg, 80);
+        c.muted = c.subtitle;
+        c.edge = blend(fg, bg, 25);
+    }
+    for color in [
+        &mut c.bg,
+        &mut c.input,
+        &mut c.text,
+        &mut c.query,
+        &mut c.accent,
+        &mut c.side,
+        &mut c.selection,
+        &mut c.active,
+        &mut c.highlight,
+        &mut c.subtitle,
+        &mut c.muted,
+        &mut c.edge,
+    ] {
+        *color = blend(*color, base, alpha);
+    }
+    c
+}

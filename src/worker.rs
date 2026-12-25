@@ -252,11 +252,20 @@ impl Worker {
         let notify = wake.clone();
         std::thread::spawn(move || {
             for (seq, path, query) in jobs {
+                crate::plugins::report(&path, "运行中 / Running");
                 let rows = guarded(|| {
-                    crate::plugins::run(&path, &query, std::time::Duration::from_secs(3))
-                        .unwrap_or_else(|e| vec![(e.into(), path, crate::core::Action::Ignore)])
+                    let result =
+                        crate::plugins::run(&path, &query, std::time::Duration::from_secs(3));
+                    crate::plugins::report(
+                        &path,
+                        result.as_ref().err().copied().unwrap_or("成功 / OK"),
+                    );
+                    result.unwrap_or_else(|e| {
+                        vec![(e.into(), path.clone(), crate::core::Action::Ignore)]
+                    })
                 })
                 .unwrap_or_else(|| {
+                    crate::plugins::report(&path, "插件异常 / Plugin failed");
                     vec![(
                         "插件异常 / Plugin failed".into(),
                         String::new(),

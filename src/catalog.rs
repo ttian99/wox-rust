@@ -147,6 +147,7 @@ impl Rules {
     fn collect(&self, out: &mut Entries) {
         let exclude: Vec<_> = self.exclude.iter().map(|s| s.to_lowercase()).collect();
         for root in &self.folders {
+            FOUND.store(out.len(), Ordering::Relaxed);
             visit(out, Path::new(root), self.depth, &exclude)
         }
     }
@@ -186,7 +187,25 @@ fn portable_folders() {
 pub fn scan() -> Result<Vec<App>> {
     scan_with(&Rules::default())
 }
+use std::sync::atomic::{AtomicUsize, Ordering};
+static STAGE: AtomicUsize = AtomicUsize::new(0);
+static FOUND: AtomicUsize = AtomicUsize::new(0);
+pub fn progress() -> (usize, usize) {
+    (STAGE.load(Ordering::Relaxed), FOUND.load(Ordering::Relaxed))
+}
+fn progress_at(stage: usize, n: usize) {
+    FOUND.store(n, Ordering::Relaxed);
+    STAGE.store(stage, Ordering::Relaxed);
+}
 pub fn scan_with(rules: &Rules) -> Result<Vec<App>> {
+    struct EndScan;
+    impl Drop for EndScan {
+        fn drop(&mut self) {
+            progress_at(0, 0)
+        }
+    }
+    let _end = EndScan;
+    progress_at(1, 0);
     let mut out = Entries::new();
     unsafe {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
@@ -201,6 +220,7 @@ pub fn scan_with(rules: &Rules) -> Result<Vec<App>> {
             let path = take(SHGetKnownFolderPath(&folder, KF_FLAG_DEFAULT, None)?);
             menu(&mut out, Path::new(&path));
         }
+        progress_at(2, out.len());
         for hive in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
             for view in [KEY_WOW64_32KEY, KEY_WOW64_64KEY] {
                 if let Ok(root) = RegKey::predef(hive).open_subkey_with_flags(
@@ -222,6 +242,7 @@ pub fn scan_with(rules: &Rules) -> Result<Vec<App>> {
                 }
             }
         }
+        progress_at(3, out.len());
         let folder: IShellItem = SHGetKnownFolderItem(&FOLDERID_AppsFolder, KF_FLAG_DEFAULT, None)?;
         let items: IEnumShellItems = folder.BindToHandler(None, &BHID_EnumItems)?;
         loop {
@@ -248,6 +269,7 @@ pub fn scan_with(rules: &Rules) -> Result<Vec<App>> {
                 );
             }
         }
+        progress_at(4, out.len());
         rules.collect(&mut out);
     }
     Ok(out.into_values().collect())
