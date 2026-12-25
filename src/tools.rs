@@ -101,6 +101,9 @@ impl Expr<'_> {
             value.parse().map_err(|_| "表达式不完整")?
         };
         loop {
+            if !x.is_finite() {
+                return Err("超出范围");
+            }
             self.0 = self.0.trim_start();
             let op = self.0.chars().next().unwrap_or(' ');
             let power = match op {
@@ -124,11 +127,7 @@ impl Expr<'_> {
                 _ => x / y,
             };
         }
-        if x.is_finite() {
-            Ok(x)
-        } else {
-            Err("超出范围")
-        }
+        Ok(x)
     }
 }
 fn calc(q: &str) -> Result<String, &'static str> {
@@ -353,35 +352,94 @@ fn folder_alias() {
 }
 pub fn route(raw: &str, cfg: &crate::config::Config) -> Vec<Row> {
     let q = raw.trim();
-    if q == ":" {
-        return [
-            ("@", "快捷命令 / Aliases"),
-            (":dir ", "常用目录 / Folder aliases"),
-            ("cd ", "目录导航 / Folders"),
-            ("b ", "收藏 / Favorites"),
-            ("b * ", "常用程序 / Frequent"),
-            (":hidden ", "恢复隐藏项 / Restore hidden"),
-            (":clip ", "剪贴板 / Clipboard"),
-            (":es ", "Everything 原生语法 / Native query"),
-            (":file ", "文件过滤 / File filters"),
-            (":win ", "窗口切换 / Windows"),
-            (":set ", "Windows 设置 / Settings"),
-            (":bm ", "浏览器书签 / Bookmarks"),
-            (":calc ", "科学计算 / Calculator"),
-            (":unit ", "单位换算 / Units"),
-            (":text ", "文本工具 / Text"),
-            (":time ", "时间戳 / Unix time"),
-            (":uuid ", "UUID 生成 / UUID"),
-            (":info ", "系统信息 / System info"),
-            (":color ", "颜色预览 / Color"),
-            (":phrase ", "快捷短语 / Phrases"),
-            (":base ", "进制转换 / Base"),
-            (":plug ", "外部插件 / Plugins"),
-            (":sys ", "系统工具 / System"),
-        ]
-        .into_iter()
-        .map(|(prefix, name)| (name.into(), prefix.into(), Action::Restore(prefix.into())))
-        .collect();
+    if q == ":"
+        || q.strip_prefix(':')
+            .is_some_and(|v| v.starts_with(char::is_whitespace))
+    {
+        let filter = q[1..].trim().to_lowercase();
+        let mut rows = Vec::new();
+        for (zh, en, items) in [
+            (
+                "常用",
+                "Quick",
+                &[
+                    ("@", "快捷命令 / Aliases"),
+                    (":clip ", "剪贴板 / Clipboard"),
+                    (":phrase ", "快捷短语 / Phrases"),
+                    ("b ", "收藏 / Favorites"),
+                    ("b * ", "常用程序 / Frequent"),
+                    (":hidden ", "恢复隐藏项 / Restore hidden"),
+                ][..],
+            ),
+            (
+                "文件",
+                "Files",
+                &[
+                    (":file ", "文件过滤 / File filters"),
+                    (":es ", "Everything 原生语法 / Native query"),
+                    (":dir ", "常用目录 / Folder aliases"),
+                    ("cd ", "目录导航 / Folders"),
+                    (":bm ", "浏览器书签 / Bookmarks"),
+                ][..],
+            ),
+            (
+                "计算",
+                "Math",
+                &[
+                    (":calc ", "科学计算 / Calculator"),
+                    (":unit ", "单位换算 / Units"),
+                    (":base ", "进制转换 / Base"),
+                ][..],
+            ),
+            (
+                "转换",
+                "Convert",
+                &[
+                    (":text ", "文本工具 / Text"),
+                    (":time ", "时间戳 / Unix time"),
+                    (":uuid ", "UUID 生成 / UUID"),
+                    (":color ", "颜色预览 / Color"),
+                ][..],
+            ),
+            (
+                "系统",
+                "System",
+                &[
+                    (":win ", "窗口切换 / Windows"),
+                    (":info ", "系统信息 / System info"),
+                    (":sys ", "系统工具 / System"),
+                    (":set ", "Windows 设置 / Settings"),
+                    (":plug ", "外部插件 / Plugins"),
+                ][..],
+            ),
+        ] {
+            for &(prefix, title) in items {
+                let searchable = format!("{zh} {en} {prefix} {title}").to_lowercase();
+                if !filter
+                    .split_whitespace()
+                    .all(|word| searchable.contains(word))
+                {
+                    continue;
+                }
+                let group = if cfg.english { en } else { zh };
+                let name = title
+                    .split_once(" / ")
+                    .map_or(title, |(a, b)| if cfg.english { b } else { a });
+                rows.push((
+                    name.to_owned(),
+                    format!("{group}  ·  {}", prefix.trim()),
+                    Action::Restore(prefix.to_string()),
+                ));
+            }
+        }
+        if rows.is_empty() {
+            rows.push((
+                "没有匹配入口 / No commands".into(),
+                ": 文件  ·  : math  ·  : uuid".into(),
+                Action::Ignore,
+            ));
+        }
+        return rows;
     }
     if let Some(term) = crate::core::arguments(raw, ":info") {
         return crate::text_tools::info(term);
@@ -715,6 +773,10 @@ fn calculator() {
     assert_eq!(calc("min(2×3，pow(2,3))").unwrap(), "6");
     assert!(calc("log(2,1)").is_err());
     assert!(calc("1%0").is_err());
+    for bad in ["1e999^0", "1e+", "2^-", "sqrt(-1)^0", "log(1,0)", "2×（3"] {
+        assert!(calc(bad).is_err(), "{bad}");
+    }
+    assert!(calc(&"(".repeat(1024)).is_err());
     assert!(valid("https://example.org/中文"));
     assert!(!valid("file:///x"));
     assert!(!valid("https://"));
@@ -809,4 +871,13 @@ fn productivity_routes() {
         route(":color #f00", &cfg)[0].2,
         Action::Swatch(_, 255)
     ));
+}
+
+#[test]
+fn command_groups() {
+    let cfg = crate::config::Config::default();
+    assert_eq!(route(":", &cfg).len(), 23);
+    assert_eq!(route(": math", &cfg).len(), 3);
+    assert!(matches!(&route(": 文件 过滤",&cfg)[0].2,Action::Restore(q) if q==":file "));
+    assert!(matches!(&route(": nonsense", &cfg)[0].2, Action::Ignore));
 }

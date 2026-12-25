@@ -1,4 +1,4 @@
-param([string]$Directory="target/package/WoxRust-1.2.0-windows-x64")
+param([string]$Directory="target/package/WoxRust-1.3.0-windows-x64")
 $ErrorActionPreference='Stop'
 Set-Location "$PSScriptRoot/.."
 Add-Type @"

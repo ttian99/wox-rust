@@ -216,7 +216,15 @@ impl Config {
     }
     pub fn load(dir: &Path) -> Self {
         Self::read(&dir.join("settings.json"))
-            .or_else(|| Self::read(&dir.join("settings.bak")))
+            .or_else(|| {
+                Self::read(&dir.join("settings.bak")).map(|mut backup| {
+                    // Never silently re-enable clipboard capture from an older backup.
+                    backup.clips = false;
+                    backup.clip_store = false;
+                    backup.clip_key = false;
+                    backup
+                })
+            })
             .unwrap_or_else(|| Self {
                 pinyin: dir.join("pinyin").exists(),
                 ..Self::default()
@@ -444,6 +452,28 @@ fn upgrade_profile_roundtrip() {
     fs::remove_dir_all(dir).unwrap();
 }
 #[test]
+fn upgrade_120_keeps_opt_in_without_enabling_storage() {
+    let dir =
+        std::env::temp_dir().join(format!("wox-120-{:?}", windows::core::GUID::new().unwrap()));
+    fs::create_dir(&dir).unwrap();
+    let expected = Config {
+        clips: true,
+        clip_limit: 42,
+        ..Config::default()
+    };
+    let mut old = serde_json::to_value(&expected).unwrap();
+    for field in ["clip_key", "clip_minutes", "clip_store", "clip_exclude"] {
+        old.as_object_mut().unwrap().remove(field).unwrap();
+    }
+    fs::write(dir.join("settings.json"), serde_json::to_vec(&old).unwrap()).unwrap();
+    let loaded = Config::load(&dir);
+    assert_eq!(loaded, expected);
+    assert!(!loaded.clip_store && !loaded.clip_key);
+    loaded.save(&dir).unwrap();
+    assert_eq!(Config::load(&dir), expected);
+    fs::remove_dir_all(dir).unwrap();
+}
+#[test]
 fn appearance_limits() {
     let mut cfg = Config {
         rows: 20,
@@ -500,4 +530,27 @@ fn legacy_selection() {
     fs::remove_dir(root.join("Plugins")).unwrap();
     fs::remove_file(root.join("Settings.json")).unwrap();
     fs::remove_dir(root).unwrap()
+}
+
+#[test]
+fn clipboard_recovery_is_opt_in() {
+    let path = std::env::temp_dir().join(format!("wox-privacy-{}", std::process::id()));
+    let enabled = Config {
+        clips: true,
+        clip_key: true,
+        clip_store: true,
+        rows: 7,
+        ..Default::default()
+    };
+    enabled.save(&path).unwrap();
+    assert!(Config::load(&path).clip_store);
+    Config::default().save(&path).unwrap();
+    std::fs::write(path.join("settings.json"), b"{").unwrap();
+    let recovered = Config::load(&path);
+    assert_eq!(recovered.rows, 7);
+    assert!(!recovered.clips && !recovered.clip_store && !recovered.clip_key);
+    for file in ["settings.json", "settings.bak"] {
+        std::fs::remove_file(path.join(file)).unwrap();
+    }
+    std::fs::remove_dir(path).unwrap();
 }

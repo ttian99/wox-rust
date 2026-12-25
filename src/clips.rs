@@ -40,11 +40,9 @@ impl History {
             return;
         }
         let normalized = s.replace("\r\n", "\n");
-        if let Some(i) = self
-            .0
-            .iter()
-            .position(|x| x.replace("\r\n", "\n") == normalized)
-        {
+        if let Some(i) = self.0.iter().position(|x| {
+            x == &normalized || (x.contains("\r\n") && x.replace("\r\n", "\n") == normalized)
+        }) {
             if i < self.1 {
                 self.2[i] = now();
                 self.0[i] = s;
@@ -135,7 +133,7 @@ impl History {
         rows
     }
 }
-fn blocked(names: &str, source: Option<&str>) -> bool {
+pub(crate) fn blocked(names: &str, source: Option<&str>) -> bool {
     if names.trim().is_empty() {
         return false;
     }
@@ -383,4 +381,49 @@ pub fn preview(s: &str, width: usize) -> Vec<String> {
 fn preview_preserves_unicode() {
     assert_eq!(preview("a中🙂\r\n\nb", 3), ["a中", "🙂", "", "b"]);
     assert_eq!(preview(&"中".repeat(4096), 40).concat(), "中".repeat(4096));
+}
+
+#[test]
+fn encrypted_burst() {
+    let dir = std::env::temp_dir().join(format!("wox-burst-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let start = std::time::Instant::now();
+    let mut history = History::default();
+    history.push("pinned".into());
+    assert!(history.edit("pinned", false, 100));
+    for i in 0..5000 {
+        history.push_with_limit(format!("fixture-{i} {}", "数据".repeat(80)), 100);
+        if i % 50 == 49 {
+            history.store(&dir).unwrap();
+            let saved = History::load(&dir).unwrap();
+            assert_eq!(saved.0, history.0);
+            assert_eq!(saved.2, history.2);
+            assert!(saved.starred("pinned"));
+        }
+    }
+    assert_eq!(history.0.len(), 100);
+    assert!(history.0[1].starts_with("fixture-4999 "));
+    History::default().store(&dir).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+    println!(
+        "5000 insertions + 100 encrypted round trips {:?}",
+        start.elapsed()
+    );
+}
+
+#[test]
+fn expiry_and_exclusion() {
+    let mut c = History::default();
+    c.push("old".into());
+    c.2.fill(0);
+    c.push("new".into());
+    assert!(!c.expire(0));
+    assert!(c.expire(1));
+    assert_eq!(c.0, ["new"]);
+    assert!(!blocked("", None));
+    assert!(blocked(
+        "editor.exe；vault.exe",
+        Some(r"C:\Tools\Vault.exe")
+    ));
+    assert!(blocked("editor.exe", None));
 }

@@ -2,9 +2,18 @@ use crate::core::{App, Hit};
 #[derive(Default)]
 pub struct Index {
     pub apps: Vec<App>,
+    pub has_duplicates: bool,
     keys: Vec<Vec<Key>>,
     masks: Vec<u64>,
     previous: std::cell::RefCell<(String, Vec<usize>)>,
+}
+pub fn identity(a: &App) -> String {
+    let path = if std::path::Path::new(&a.alias).is_absolute() {
+        &a.alias
+    } else {
+        &a.id
+    };
+    path.replace('/', "\\").to_lowercase()
 }
 // A missing byte rules out a match. Collisions only trigger a full check.
 fn mask(text: &str) -> u64 {
@@ -246,7 +255,10 @@ impl Index {
             .iter()
             .map(|group| group.iter().fold(0, |m, k| m | mask(&k.text)))
             .collect();
+        let mut seen = std::collections::HashSet::with_capacity(apps.len());
+        let has_duplicates = apps.iter().any(|a| !seen.insert(identity(a)));
         Self {
+            has_duplicates,
             apps,
             keys,
             masks,

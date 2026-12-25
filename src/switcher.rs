@@ -104,7 +104,17 @@ impl Target {
             if IsIconic(h) != 0 {
                 ShowWindowAsync(h, SW_RESTORE);
             }
-            SetForegroundWindow(h) != 0
+            if SetForegroundWindow(h) != 0 {
+                return true;
+            }
+            // Cross-thread restoration may finish after the foreground request.
+            for _ in 0..15 {
+                if GetForegroundWindow() == h {
+                    return eligible(h) == Some(self.pid);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            false
         }
     }
 }

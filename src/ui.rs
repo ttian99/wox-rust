@@ -214,15 +214,57 @@ pub unsafe fn paste_target() -> Option<HWND> {
     GetWindowThreadProcessId(hwnd, &mut current);
     (current != 0 && current == pid && pid != std::process::id()).then_some(hwnd)
 }
-pub unsafe fn paste_text(h: HWND, target: HWND) -> bool {
+#[cfg(test)]
+fn assert_clipboard_fallback_allowed() {
+    assert!(
+        std::env::var_os("WOX_TEST_EDITOR").is_none()
+            && !std::env::args().any(|a| a.contains("paste_window_pair")),
+        "unexpected clipboard fallback"
+    );
+}
+pub unsafe fn paste_text(h: HWND, target: HWND, text: &str) -> bool {
     ShowWindow(h, SW_HIDE);
-    SetForegroundWindow(target);
+    let activated = SetForegroundWindow(target);
+    for _ in 0..15 {
+        if GetForegroundWindow() == target || activated == 0 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     if GetForegroundWindow() != target
         || paste_target() != Some(target)
         || [VK_MENU, VK_SHIFT, VK_LWIN, VK_RWIN]
             .iter()
             .any(|k| GetAsyncKeyState(*k as i32) < 0)
     {
+        return false;
+    }
+    // Native Edit controls can insert the selection without replacing the clipboard.
+    let mut info: GUITHREADINFO = zeroed();
+    info.cbSize = size_of::<GUITHREADINFO>() as u32;
+    if GetGUIThreadInfo(GetWindowThreadProcessId(target, null_mut()), &mut info) != 0
+        && !info.hwndFocus.is_null()
+        && GetAncestor(info.hwndFocus, GA_ROOT) == target
+    {
+        let mut class = [0u16; 32];
+        let n = GetClassNameW(info.hwndFocus, class.as_mut_ptr(), 32);
+        if String::from_utf16_lossy(&class[..n as usize]).eq_ignore_ascii_case("edit") {
+            let wide: Vec<_> = text.encode_utf16().chain([0]).collect();
+            return GetForegroundWindow() == target
+                && SendMessageTimeoutW(
+                    info.hwndFocus,
+                    0xc2, // EM_REPLACESEL
+                    1,
+                    wide.as_ptr() as isize,
+                    SMTO_ABORTIFHUNG,
+                    1000,
+                    null_mut(),
+                ) != 0;
+        }
+    }
+    #[cfg(test)]
+    assert_clipboard_fallback_allowed();
+    if !crate::panel::clipboard(h, text) || GetForegroundWindow() != target {
         return false;
     }
     let held = GetAsyncKeyState(VK_CONTROL as i32) < 0;
@@ -515,7 +557,14 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
             SendMessageW(h, WM_DISPLAYCHANGE, 0, 0);
             return 1;
         }
-        WM_TIMER if a == 92 => crate::panel::clip_expire(h),
+        WM_TIMER if a == 92 => {
+            crate::panel::clip_expire(h);
+            crate::panel::flush_clips();
+        }
+        WM_TIMER if a == 93 => {
+            KillTimer(h, 93);
+            crate::panel::flush_clips();
+        }
         WM_TIMER if a == 88 => {
             if crate::settings::bound() || crate::settings::bind(h) {
                 KillTimer(h, 88);
@@ -599,14 +648,19 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
             let mut r: RECT = zeroed();
             GetClientRect(h, &mut r);
             let margin = 22 * d / 96;
-            MoveWindow(
-                GetDlgItem(h, EDIT),
-                margin,
-                (54 - crate::panel::edit_size() - 14) * d / 192,
-                (r.right - 2 * margin).max(1),
-                38 * d / 96,
-                1,
-            );
+            // A change in result count normally changes only the parent height.
+            let edit = GetDlgItem(h, EDIT);
+            let mut bounds: RECT = zeroed();
+            GetWindowRect(edit, &mut bounds);
+            MapWindowPoints(null_mut(), h, (&mut bounds as *mut RECT).cast(), 2);
+            let top = (54 - crate::panel::edit_size() - 14) * d / 192;
+            let width = (r.right - 2 * margin).max(1);
+            let height = 38 * d / 96;
+            if (bounds.left, bounds.top, bounds.right, bounds.bottom)
+                != (margin, top, margin + width, top + height)
+            {
+                MoveWindow(edit, margin, top, width, height, 1);
+            }
             let size = -(crate::panel::edit_size() + 9) * d / 96;
             let old = GetWindowLongPtrW(h, GWLP_USERDATA);
             let mut desc: LOGFONTW = zeroed();

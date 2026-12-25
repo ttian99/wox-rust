@@ -19,6 +19,7 @@ struct Panel {
     hover: Option<usize>,
     wheel_delta: i32,
     clips: crate::clips::History,
+    clips_dirty: bool,
     cfg: crate::config::Config,
     external: Vec<crate::tools::Row>,
     tools: Vec<Action>,
@@ -404,25 +405,19 @@ impl Panel {
         }
         let rank = |h: &Hit| (-h.score, h.index);
         // Compare after scoring so an explicit pin wins over another source.
-        let identity = |a: &App| {
-            let path = if std::path::Path::new(&a.alias).is_absolute() {
-                &a.alias
-            } else {
-                &a.id
-            };
-            path.replace('/', "\\").to_lowercase()
-        };
-        let mut winners = std::collections::HashMap::with_capacity(self.hits.len());
-        for h in &self.hits {
-            let key = identity(app(h.index));
-            let priority = (old.as_ref() != Some(&app(h.index).id), rank(h));
-            let best = winners.entry(key).or_insert(priority);
-            *best = priority.min(*best);
-        }
-        if winners.len() != self.hits.len() {
-            let keep: std::collections::HashSet<_> =
-                winners.values().map(|(_, (_, index))| *index).collect();
-            self.hits.retain(|h| keep.contains(&h.index));
+        if !files.is_empty() || self.idx.has_duplicates {
+            let mut winners = std::collections::HashMap::with_capacity(self.hits.len());
+            for h in &self.hits {
+                let key = crate::search::identity(app(h.index));
+                let priority = (old.as_ref() != Some(&app(h.index).id), rank(h));
+                let best = winners.entry(key).or_insert(priority);
+                *best = priority.min(*best);
+            }
+            if winners.len() != self.hits.len() {
+                let keep: std::collections::HashSet<_> =
+                    winners.values().map(|(_, (_, index))| *index).collect();
+                self.hits.retain(|h| keep.contains(&h.index));
+            }
         }
         let limit = self.cfg.rows * 4;
         if old.is_none() && self.hits.len() > limit {
@@ -484,10 +479,12 @@ impl Panel {
 }
 impl Panel {
     fn save_clips(&mut self) {
+        self.clips_dirty = false;
         if self.cfg.clip_store
             && self.cfg.clips
             && self.clips.store(&crate::worker::home()).is_err()
         {
+            self.clips_dirty = true;
             self.error = "剪贴板保存失败 / Clipboard storage failed".into();
         }
     }
@@ -511,6 +508,13 @@ pub unsafe fn clip_expire(h: HWND) {
         refresh(h);
     }
 }
+pub fn flush_clips() {
+    PANEL.with_borrow_mut(|p| {
+        if p.clips_dirty {
+            p.save_clips();
+        }
+    });
+}
 pub fn clip_update(h: HWND) {
     if PANEL.with_borrow(|p| p.cfg.clips) {
         if let Some(text) =
@@ -518,7 +522,13 @@ pub fn clip_update(h: HWND) {
         {
             PANEL.with_borrow_mut(|p| {
                 p.clips.push_with_limit(text, p.cfg.clip_limit);
-                p.save_clips();
+                // Bound the wait from the first copy even during a continuous burst.
+                if p.cfg.clip_store && !p.clips_dirty {
+                    p.clips_dirty = true;
+                    if unsafe { SetTimer(h, 93, 250, None) } == 0 {
+                        p.save_clips();
+                    }
+                }
             });
         }
     }
@@ -728,6 +738,12 @@ pub unsafe fn ready(h: HWND) {
                 }
                 _ => {}
             }
+            // Cache negative results without redrawing the same fallback glyph.
+            if let Event::Icon(id, size, icon) = event {
+                dirty |= icon.0 != 0;
+                p.worker.as_mut().unwrap().insert(id, size, icon);
+                continue;
+            }
             dirty = true;
             match event {
                 Event::Rows(seq, rows) => {
@@ -738,7 +754,7 @@ pub unsafe fn ready(h: HWND) {
                     }
                 }
                 Event::Files(seq, result) => p.accept(seq, result),
-                Event::Icon(id, size, i) => p.worker.as_mut().unwrap().insert(id, size, i),
+                Event::Icon(..) => unreachable!(),
                 Event::Done(ok) => {
                     if ok {
                         p.indexed_at = Some(std::time::Instant::now());
@@ -1034,20 +1050,22 @@ fn symbol(action: Option<&Action>, q: &str, file: bool) -> u16 {
         Some(Action::Pin(_)) => 0xe718,
         Some(Action::Copy(_)) => 0xe8c8,
         Some(Action::Locate(_)) => 0xe8b7,
-        Some(Action::Restore(prefix)) if q.trim() == ":" => match prefix.trim() {
-            "@" => 0xe756,
-            "cd" => 0xe8b7,
-            "b" => 0xe734,
-            "b *" => 0xe823,
-            ":clip" => 0xe77f,
-            ":file" => 0xe71c,
-            ":win" => 0xe7f4,
-            ":set" => 0xe713,
-            ":dir" => 0xe8b7,
-            ":bm" => 0xe734,
-            ":sys" => 0xe713,
-            _ => 0xe71d,
-        },
+        Some(Action::Restore(prefix)) if crate::core::arguments(q, ":").is_some() => {
+            match prefix.trim() {
+                "@" => 0xe756,
+                "cd" => 0xe8b7,
+                "b" => 0xe734,
+                "b *" => 0xe823,
+                ":clip" => 0xe77f,
+                ":file" => 0xe71c,
+                ":win" => 0xe7f4,
+                ":set" => 0xe713,
+                ":dir" => 0xe8b7,
+                ":bm" => 0xe734,
+                ":sys" => 0xe713,
+                _ => 0xe71d,
+            }
+        }
         Some(Action::Restore(_)) => 0xe823,
         Some(Action::Text(_)) if q.starts_with(":clip") => 0xe77f,
         Some(Action::Text(_)) => 0xe8ef,
@@ -1175,11 +1193,18 @@ pub unsafe fn paint(h: HWND, dc: HDC) {
                 }
             } else if p.entering_args() {
                 "Enter  运行 / Run      Esc  取消 / Cancel"
-            } else if p.overlay.is_none() && p.query.raw.trim() == ":" {
+            } else if p.overlay.is_none() && crate::core::arguments(&p.query.raw, ":").is_some() {
                 if p.cfg.english {
-                    "↑ ↓  Select      Enter  Continue      Esc  Hide"
+                    ": space + keyword      Enter  Select      Esc  Hide"
                 } else {
-                    "↑ ↓  选择      Enter  进入      Esc  隐藏"
+                    ": 空格 + 关键词筛选      Enter  进入      Esc  隐藏"
+                }
+            } else if p.overlay.is_none() && crate::core::arguments(&p.query.raw, ":clip").is_some()
+            {
+                if p.cfg.english {
+                    "F3  Preview     Ctrl+Enter  Paste     Ctrl+D  Pin"
+                } else {
+                    "F3  预览      Ctrl+Enter  粘贴      Ctrl+D  置顶"
                 }
             } else if p.overlay.is_some() {
                 "Esc  返回 / Back    ·    Enter  确认 / Select"
@@ -1670,13 +1695,12 @@ unsafe fn execute(h: HWND, a: Option<Action>) {
             }
         }
         Some(Action::Paste(text)) => {
-            if let Some(target) = crate::ui::paste_target()
-                && clipboard(h, &text)
-            {
+            if let Some(target) = crate::ui::paste_target() {
                 back(h);
-                if !crate::ui::paste_text(h, target) {
+                if !crate::ui::paste_text(h, target, &text) {
                     PANEL.with_borrow_mut(|p| {
-                        p.error = "已复制，请手动粘贴 / Copied, paste manually".into()
+                        p.error =
+                            "无法粘贴，请按 Enter 复制 / Paste failed, press Enter to copy".into()
                     });
                     ShowWindow(h, SW_SHOW);
                 }
@@ -2661,7 +2685,7 @@ unsafe fn copy(h: HWND, id: &str) -> bool {
     }
     clipboard(h, id)
 }
-unsafe fn clipboard(h: HWND, id: &str) -> bool {
+pub(crate) unsafe fn clipboard(h: HWND, id: &str) -> bool {
     use windows_sys::Win32::System::{DataExchange::*, Memory::*};
     let data: Vec<_> = id.encode_utf16().chain([0]).collect();
     let mem = GlobalAlloc(GMEM_MOVEABLE, data.len() * 2);
@@ -2734,6 +2758,7 @@ unsafe fn history(h: HWND) {
     input(h, "")
 }
 pub fn shutdown() {
+    flush_clips();
     PANEL.with_borrow_mut(|p| *p = Panel::default());
 }
 #[test]
@@ -3031,6 +3056,19 @@ pub mod bench {
     }
     pub fn cursor() -> (usize, Option<usize>) {
         PANEL.with_borrow(|p| (p.selected, p.hover))
+    }
+    pub fn clipboard_fixture() {
+        PANEL.with_borrow_mut(|p| {
+            p.cfg.clips = true;
+            p.cfg.clip_key = true;
+            p.clips.push("纯文本 🦀".into());
+        });
+    }
+    pub unsafe fn paste_fixture(h: HWND) {
+        let Some(Action::Text(text)) = PANEL.with_borrow(|p| p.action(p.selected)) else {
+            panic!("expected selected clipboard item");
+        };
+        super::execute(h, Some(Action::Paste(text)));
     }
     pub fn fixture() {
         PANEL.with_borrow_mut(|p| {

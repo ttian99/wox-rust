@@ -1,4 +1,4 @@
-param([ValidateRange(10,86400)][int]$Seconds=28800,[string]$Version='1.2.0')
+param([ValidateRange(10,86400)][int]$Seconds=28800,[string]$Version='1.3.0')
 $ErrorActionPreference='Stop'
 $exe=(Resolve-Path "$PSScriptRoot/../target/package/WoxRust-$Version-windows-x64/wox-rust.exe").Path
 $root=New-Item -ItemType Directory "$PSScriptRoot/../target/m3-test-$([guid]::NewGuid())"

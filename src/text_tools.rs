@@ -109,6 +109,22 @@ fn time(s: &str) -> Option<String> {
     let (stamp, frac) = raw
         .split_once('.')
         .map_or((raw, None), |(a, b)| (a, Some(b)));
+    // Reject swapped separators and malformed dates before calling Win32.
+    if !stamp.is_ascii() || !(19..=20).contains(&stamp.len()) {
+        return None;
+    }
+    let offset = stamp.len() - 19;
+    for (i, ch) in stamp.bytes().enumerate() {
+        let valid = match i.checked_sub(offset) {
+            Some(4 | 7) => ch == b'-',
+            Some(10) => matches!(ch, b' ' | b'T'),
+            Some(13 | 16) => ch == b':',
+            _ => ch.is_ascii_digit(),
+        };
+        if !valid {
+            return None;
+        }
+    }
     let parts: Vec<u16> = stamp
         .split(['-', ' ', ':', 'T'])
         .map(str::parse)
@@ -119,7 +135,7 @@ fn time(s: &str) -> Option<String> {
     };
     let ms = match frac {
         None => 0,
-        Some(f) if f.len() == 3 => f.parse().ok()?,
+        Some(f) if f.len() == 3 && f.bytes().all(|x| x.is_ascii_digit()) => f.parse().ok()?,
         _ => return None,
     };
     let t = SYSTEMTIME {
@@ -161,7 +177,10 @@ pub fn radix(value: &str) -> Vec<Row> {
         Some("0b") => (2, &raw[2..]),
         _ => (10, raw),
     };
-    let Ok(n) = u128::from_str_radix(digits, base) else {
+    let Some(n) = u128::from_str_radix(digits, base)
+        .ok()
+        .filter(|_| !digits.starts_with('+'))
+    else {
         return vec![(
             "进制转换 / Base conversion".into(),
             ":base 255  ·  0xFF  ·  0b1010  ·  0o77".into(),
@@ -502,5 +521,33 @@ fn colors() {
     assert_eq!(color("#fff")[2].0, "hsl(0.0, 0.0%, 100.0%)");
     for invalid in ["#12345", "＃红色", "rgb(0,,2)", "256 0 0"] {
         assert!(rgb(invalid).is_none());
+    }
+}
+
+#[test]
+fn malformed_tools() {
+    for invalid in [
+        "2025:01:02 13-14-15",
+        "2023-02-29T00:00:00Z",
+        "2024-01-01 00:00:00.+10",
+        "9223372036854775807",
+        "-9223372036854775808",
+        "时间：📁",
+    ] {
+        assert!(time(invalid).is_none(), "{invalid}");
+    }
+    assert_eq!(time("2024-02-29T00:00:00.001Z").unwrap(), "1709164800001");
+    for bad in ["0x+1", "-+1", "340282366920938463463374607431768211456"] {
+        assert!(matches!(radix(bad)[0].2, Action::Ignore));
+    }
+    for bad in [
+        "un64url ZZ",
+        "unurl %",
+        "unform %c0%80",
+        "un64 AA==",
+        "uuid 0",
+        "uuid 9999999999999999999999",
+    ] {
+        assert!(matches!(rows(bad)[0].2, Action::Ignore), "{bad}");
     }
 }

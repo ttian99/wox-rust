@@ -313,6 +313,10 @@ fn launcher_render() {
         snapshot(h, "commands");
         COLORS.set(LIGHT);
         snapshot(h, "commands-light");
+        SetWindowTextW(edit, w!("： 转换"));
+        // Four conversion tools plus the base conversion title in Math.
+        assert_eq!(bench::status().2, 5);
+        snapshot(h, "tool-filter");
         bench::enable(true);
         SetWindowTextW(edit, w!(":file"));
         assert_eq!(bench::status().2, 7);
@@ -376,5 +380,112 @@ fn launcher_render() {
         SetWindowTextW(edit, w!("报告：测试"));
         assert!(bench::status().1);
         DestroyWindow(h);
+    }
+}
+
+// Only test-owned, off-screen windows participate. Clipboard fallback is
+// forbidden, so a failed focus handshake cannot write to the system clipboard.
+#[test]
+#[ignore = "requires a desktop foreground handshake"]
+fn paste_window_pair() {
+    unsafe {
+        let child = std::env::var("WOX_TEST_EDITOR").ok();
+        let name = child
+            .clone()
+            .unwrap_or_else(|| format!("WoxFixture-{}", std::process::id()));
+        let wide: Vec<_> = name.encode_utf16().chain([0]).collect();
+        if child.is_some() {
+            let editor = CreateWindowExW(
+                0,
+                w!("EDIT"),
+                wide.as_ptr(),
+                WS_VISIBLE | WS_OVERLAPPEDWINDOW | ES_MULTILINE as u32,
+                -30000,
+                -30000,
+                500,
+                200,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null(),
+            );
+            assert!(!editor.is_null());
+            SetFocus(editor);
+            let start = Instant::now();
+            while IsWindow(editor) != 0 && start.elapsed() < Duration::from_secs(15) {
+                pump(editor);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            return;
+        }
+        let (h, e) = create_window();
+        let mut peer = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["paste_window_pair", "--ignored", "--nocapture"])
+            .env("WOX_TEST_EDITOR", &name)
+            .spawn()
+            .unwrap();
+        let start = Instant::now();
+        let editor = loop {
+            let editor = FindWindowW(w!("EDIT"), wide.as_ptr());
+            if !editor.is_null() {
+                break editor;
+            }
+            assert!(start.elapsed() < Duration::from_secs(6), "editor not found");
+            std::thread::sleep(Duration::from_millis(25));
+        };
+        let mut pid = 0;
+        GetWindowThreadProcessId(editor, &mut pid);
+        assert_eq!(peer.id(), pid);
+        SendMessageW(editor, 0xb1, 0, -1);
+        let path = crate::platform::process_path(pid).unwrap();
+        let exe = std::env::current_exe().unwrap();
+        assert!(crate::clips::blocked(
+            exe.file_name().unwrap().to_str().unwrap(),
+            Some(&path)
+        ));
+        println!("source exclusion OK");
+        bench::clipboard_fixture();
+        assert!(crate::settings::bind_clip(h), "hotkey {}", GetLastError());
+        struct Peer(HWND);
+        impl Drop for Peer {
+            fn drop(&mut self) {
+                unsafe {
+                    PostMessageW(self.0, WM_CLOSE, 0, 0);
+                }
+            }
+        }
+        let guard = Peer(editor);
+        SetWindowPos(h, null_mut(), -30000, -30000, 800, 150, SWP_SHOWWINDOW);
+        SetForegroundWindow(h);
+        SetFocus(e);
+        pump(h);
+        ShowWindow(editor, SW_MINIMIZE);
+        assert_ne!(IsIconic(editor), 0);
+        let row = crate::switcher::rows(&name).remove(0);
+        let crate::core::Action::Switch(target) = row.2 else {
+            panic!("fixture missing")
+        };
+        assert!(target.activate());
+        let start = Instant::now();
+        while IsIconic(editor) != 0 || GetForegroundWindow() != editor {
+            pump(h);
+            assert!(start.elapsed() < Duration::from_secs(2));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        println!("restore and activate OK");
+        SendMessageW(h, WM_HOTKEY, 9, 0);
+        assert_eq!(GetWindowTextLengthW(e), 6);
+        assert_eq!(bench::status().2, 1);
+        println!("clipboard hotkey OK");
+        assert_eq!(paste_target(), Some(editor));
+        bench::paste_fixture(h);
+        let mut text = [0u16; 64];
+        let n = SendMessageW(editor, WM_GETTEXT, 64, text.as_mut_ptr() as isize);
+        assert_eq!(String::from_utf16_lossy(&text[..n as usize]), "纯文本 🦀");
+        println!("cross-process paste OK");
+        drop(guard);
+        assert!(peer.wait().unwrap().success());
+        DestroyWindow(h);
+        panel::shutdown();
     }
 }

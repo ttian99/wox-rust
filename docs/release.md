@@ -1,4 +1,4 @@
-# Wox Rust 1.2.0 发布与验收
+# Wox Rust 1.3.0 发布与验收
 
 [项目首页](../README.md) · [使用指南](guide.md) · [随包速查](README.txt) · [插件协议](plugins.md) · [进度和实测数据](p10-p19.md)
 
@@ -36,7 +36,9 @@ cargo fmt --check
 cargo clippy --target-dir target/lint --locked --offline --all-targets -- -D warnings
 cargo test --locked --offline
 cargo build --locked --offline --example echo
-cargo test --locked --offline -- --ignored --skip stability --skip launch_fixtures --skip shell_drop_and_locate --skip sdk_recovery --test-threads=1
+# 在交互桌面单独运行，需 Ctrl+Alt+V 可用。注册后注入热键消息，临时窗口会切换焦点，直接插入文本，不改系统剪贴板。
+cargo test --locked --offline paste_window_pair -- --ignored --nocapture
+cargo test --locked --offline -- --ignored --skip stability --skip launch_fixtures --skip shell_drop_and_locate --skip sdk_recovery --skip paste_window_pair --test-threads=1
 ./scripts/verify-offline.ps1
 ./scripts/verify-transfer.ps1
 ./scripts/verify-launch.ps1

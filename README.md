@@ -28,7 +28,13 @@ Get-FileHash .\WoxRust-1.2.0-windows-x64.zip -Algorithm SHA256
 
 首次启动默认显示搜索框，支持拖动空白搜索栏和右键编辑。按 **Ctrl + Alt + Space** 唤起，右键点击搜索框，选择 **设置**。需要拼音搜索时按 **F2** 开启。文件混搜需要另行运行 [Everything](https://www.voidtools.com/) 并将 x64 SDK 的 `Everything64.dll` 放在程序旁边。程序搜索、计算和目录导航可以独立使用。
 
-## v1.2.0 新功能
+## v1.3.0 发布候选版
+
+当前源码已加入剪贴板增强和效率工具。输入 `:` 浏览分组，试试 `: 转换` 筛选命令，或用 `:clip` 搜索已开启的剪贴板历史。上方下载仍为已发布的 v1.2.0。
+
+![按分组筛选转换命令](docs/images/tool-filter.png)
+
+## 智能搜索与文件操作
 
 **找程序**　按 F2 开启拼音后试试 `微xin`、`wei信`。英文名称支持轻量拼写纠错，例如 `chorme`。右键可以按关键词置顶或隐藏结果，输入 `:hidden` 恢复。关闭记录后暂停个性化排序。
 
@@ -65,7 +71,7 @@ Get-FileHash .\WoxRust-1.2.0-windows-x64.zip -Algorithm SHA256
 
 选中结果后按 **Ctrl + O** 查看可用操作。常用程序可按 **Ctrl + D** 收藏，输入 `b` 查看收藏。更多示例见[命令、快捷键和常见问题](docs/guide.md)。
 
-## 效率工具（P16 开发版）
+## 效率工具（v1.3.0）
 
 输入 `:` 查看命令。用 `:base 0xff` 同时查看四种进制，用 `:time` 获取当前时间戳，或用 `:win chrome` 按进程名切换窗口。输入 `:color #2374cf` 预览颜色，选中所需格式按回车复制。
 
@@ -105,7 +111,7 @@ cargo clippy --locked --all-targets -- -D warnings
 ## 数据与权限
 
 - 配置和历史位于 `%LOCALAPPDATA%\WoxRust`。**F6** 暂停或恢复记录，**F7** 确认后清空历史、使用次数及查询偏好。
-- 剪贴板历史默认关闭，开启后默认只在内存中保留 30 条文本。开发版 P15 可在“隐私与历史”中单独启用加密保存、过期清理、来源排除及 Ctrl+Alt+V。详见[剪贴板使用说明](docs/guide.md#clipboard)。
+- 剪贴板历史默认关闭，开启后默认只在内存中保留 30 条文本。v1.3.0 可在“隐私与历史”中单独启用加密保存、过期清理、来源排除及 Ctrl+Alt+V。详见[剪贴板使用说明](docs/guide.md#clipboard)。
 - CMD 和外部插件会执行本机代码。插件默认未配置，没有沙箱，仅启用可信 EXE。详见[插件协议和示例](docs/plugins.md)。
 
 <details>
@@ -113,7 +119,7 @@ cargo clippy --locked --all-targets -- -D warnings
 
 “清空历史”仅移除查询和启动记录，查询词仍可能保存在学习排序中。可单独清除学习排序，或按 **F7** 一起清理。收藏和置顶将保留。
 
-![历史、学习排序和剪贴板的独立清理入口](docs/images/privacy.png)
+![历史、学习排序和剪贴板的独立清理入口](docs/images/clipboard-settings.png)
 
 </details>
 
