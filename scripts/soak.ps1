@@ -1,11 +1,14 @@
-param([ValidateRange(10,86400)][int]$Seconds=28800,[string]$Version='1.5.0',[switch]$EnforceIdle)
+param([ValidateRange(10,86400)][int]$Seconds=28800,[string]$Version='1.5.0',[switch]$EnforceIdle,[switch]$ProbeInput,[string]$Directory)
 $ErrorActionPreference='Stop'
-$exe=(Resolve-Path "$PSScriptRoot/../target/package/WoxRust-$Version-windows-x64/wox-rust.exe").Path
+if(!$Directory){$Directory="$PSScriptRoot/../target/package/WoxRust-$Version-windows-x64"}
+$exe=(Resolve-Path "$Directory/wox-rust.exe").Path
+if($ProbeInput -and $EnforceIdle){throw 'Input diagnostics and idle measurement must run separately'}
 $root=New-Item -ItemType Directory "$PSScriptRoot/../target/m3-test-$([guid]::NewGuid())"
 $profileDir=New-Item -ItemType Directory "$root/WoxRust"
 '{"version":1,"hotkey":"Ctrl+Alt+Shift+J","show_on_start":false}' | Set-Content "$profileDir/settings.json"
 Add-Type -Name Soak -Namespace WoxCheck -MemberDefinition @"
 [System.Runtime.InteropServices.DllImport("user32",CharSet=System.Runtime.InteropServices.CharSet.Unicode)]public static extern System.IntPtr FindWindow(string c,string t);
+[System.Runtime.InteropServices.DllImport("user32")]public static extern bool IsWindowVisible(System.IntPtr h);
 [System.Runtime.InteropServices.DllImport("user32")]public static extern uint GetWindowThreadProcessId(System.IntPtr h,out uint pid);
 [System.Runtime.InteropServices.DllImport("user32")]public static extern bool PostMessageW(System.IntPtr h,uint m,int a,int b);
 [System.Runtime.InteropServices.DllImport("user32")]public static extern uint GetGuiResources(System.IntPtr proc,uint kind);
@@ -19,6 +22,29 @@ try {
 } finally { $env:LOCALAPPDATA=$previous }
 try {
     Start-Sleep -Seconds 4
+    if($ProbeInput){
+        $h=[WoxCheck.Soak]::FindWindow('WoxRustVerify','Wox Rust')
+        [uint32]$owner=0
+        [void][WoxCheck.Soak]::GetWindowThreadProcessId($h,[ref]$owner)
+        if($owner -ne $p.Id){throw 'Unexpected window owner'}
+        $base=@()
+        foreach($phase in 'before','show','hide','settled'){
+            if($phase -in 'show','hide'){
+                [void][WoxCheck.Soak]::PostMessageW($h,0x312,1,0)
+                Start-Sleep -Milliseconds 1200
+            }
+            if([WoxCheck.Soak]::IsWindowVisible($h) -ne ($phase -eq 'show')){throw "Unexpected visibility: $phase"}
+            if($phase -eq 'settled'){Start-Sleep -Seconds $Seconds}
+            $p.Refresh()
+            if($p.HasExited){throw 'Unexpected exit'}
+            $modules=@($p.Modules | Where-Object {$_.FileName -notlike "$env:SystemRoot\*"} | ForEach-Object {$_.ModuleName})
+            if($phase -eq 'before'){$base=$modules}
+            $row=[pscustomobject]@{Phase=$phase;Private=$p.PrivateMemorySize64;Handles=$p.HandleCount;Added=(@($modules|Where-Object {$_ -notin $base}) -join ',')}
+            $row | Export-Csv $out -Append
+            $row | Format-List
+        }
+        return
+    }
     $timer=[Diagnostics.Stopwatch]::StartNew()
     $interval=if($Seconds -lt 600){1}else{60}
     $startCpu=$p.TotalProcessorTime.TotalSeconds

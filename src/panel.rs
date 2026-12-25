@@ -33,6 +33,7 @@ struct Panel {
     offline: bool,
     file_error: Option<i32>,
     pending: bool,
+    deadline: Option<(u64, std::time::Instant)>,
     hits: Vec<Hit>,
     selected: usize,
     top: usize,
@@ -446,11 +447,27 @@ impl Panel {
             hit.index = self.rows_data.len() - 1;
         }
     }
+    fn expire_lookup(&mut self, now: std::time::Instant) -> bool {
+        let Some((seq, limit)) = self.deadline else {
+            return false;
+        };
+        if now < limit {
+            return false;
+        }
+        self.deadline = None;
+        if !self.pending || !self.query.current(seq) || self.overlay.is_some() {
+            return false;
+        }
+        self.accept(seq, Err(25));
+        self.query.seq = self.query.seq.wrapping_add(1);
+        true
+    }
     fn accept(&mut self, seq: u64, result: Result<Vec<String>, i32>) {
         if self.overlay.is_some() || !self.query.current(seq) {
             return;
         }
         self.pending = false;
+        self.deadline = None;
         if crate::worker::navigation(&self.query.raw).is_none() {
             self.everything = Some(result.is_ok());
         }
@@ -716,7 +733,20 @@ pub unsafe fn changed(h: HWND) {
                 && p.tools.is_empty()
                 && p.overlay.is_none()
                 && !p.query.raw.trim().is_empty();
+        KillTimer(h, 94);
+        p.deadline = None;
         if p.pending {
+            if !navigating
+                && ![":bm", ":dir"]
+                    .iter()
+                    .any(|key| crate::core::arguments(&p.query.raw, key).is_some())
+            {
+                p.deadline = Some((
+                    p.query.seq,
+                    std::time::Instant::now() + std::time::Duration::from_millis(1200),
+                ));
+                SetTimer(h, 94, 1200, None);
+            }
             if let Some(w) = &p.worker {
                 let request = p.query.raw.clone();
                 let _ = w.files.send((p.query.seq, request));
@@ -724,6 +754,25 @@ pub unsafe fn changed(h: HWND) {
         }
     });
     refresh(h)
+}
+pub unsafe fn lookup_timer(h: HWND) {
+    KillTimer(h, 94);
+    let expired = PANEL.with_borrow_mut(|p| {
+        let now = std::time::Instant::now();
+        let expired = p.expire_lookup(now);
+        if let Some((_, deadline)) = p.deadline {
+            SetTimer(
+                h,
+                94,
+                deadline.saturating_duration_since(now).as_millis().max(1) as u32,
+                None,
+            );
+        }
+        expired
+    });
+    if expired {
+        refresh(h)
+    }
 }
 pub unsafe fn ready(h: HWND) {
     let dirty = PANEL.with_borrow_mut(|p| {
@@ -753,7 +802,12 @@ pub unsafe fn ready(h: HWND) {
                         p.search();
                     }
                 }
-                Event::Files(seq, result) => p.accept(seq, result),
+                Event::Files(seq, result) => {
+                    KillTimer(h, 94);
+                    if !p.expire_lookup(std::time::Instant::now()) {
+                        p.accept(seq, result);
+                    }
+                }
                 Event::Icon(..) => unreachable!(),
                 Event::Done(ok) => {
                     if ok {
@@ -2316,7 +2370,9 @@ fn launch_fixtures() {
     ))
 }
 pub unsafe fn cancel(h: HWND) {
+    KillTimer(h, 94);
     PANEL.with_borrow_mut(|p| {
+        p.deadline = None;
         p.query.seq += 1;
         p.wheel_delta = 0;
         p.pointer = None;
@@ -2325,6 +2381,21 @@ pub unsafe fn cancel(h: HWND) {
         PANEL.with_borrow_mut(|p| p.overlay = None);
         SetWindowTextW(GetDlgItem(h, 100), w!(""));
     }
+}
+#[test]
+fn delayed_file_response() {
+    let mut p = Panel::default();
+    p.query.update("old", &[]);
+    let now = std::time::Instant::now();
+    p.pending = true;
+    p.deadline = Some((1, now));
+    assert!(!p.expire_lookup(now - std::time::Duration::from_millis(1)));
+    assert!(p.expire_lookup(now));
+    p.accept(1, Ok(vec!["stale".into()]));
+    assert!(p.files.is_empty() && !p.pending && p.file_error == Some(25));
+    p.query.update("new", &[]);
+    p.accept(p.query.seq, Ok(vec!["new".into()]));
+    assert_eq!(p.files, ["new"]);
 }
 #[test]
 fn everything_reconnect() {

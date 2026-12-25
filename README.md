@@ -28,7 +28,12 @@ Get-FileHash .\WoxRust-1.4.0-windows-x64.zip -Algorithm SHA256
 
 首次启动默认显示搜索框，支持拖动空白搜索栏和右键编辑。按 **Ctrl + Alt + Space** 唤起，右键点击搜索框，选择 **设置**。需要拼音搜索时按 **F2** 开启。文件混搜需要另行运行 [Everything](https://www.voidtools.com/) 并将 x64 SDK 的 `Everything64.dll` 放在程序旁边。程序搜索、计算和目录导航可以独立使用。
 
-## P18 开发版更新检查
+## v1.5.0 候选版 · 应用内更新
+
+从 v1.4.0 升级时，请先退出托盘程序，备份 `%LOCALAPPDATA%\WoxRust`，再手动安装新版。上方下载链接仍指向已发布的版本。
+
+![关于与配置中的检查更新按钮和启动检查开关](docs/images/updates.png)
+
 
 当前源码在“设置 → 关于与配置”中提供手动检查和可选的启动检查。默认不会自动联网。更新包通过 SHA-256 与独立发布签名检查后仍需确认安装。[查看更新与恢复说明](docs/guide.md#updates)。上方 v1.4.0 下载包尚未包含此功能。
 

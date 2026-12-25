@@ -1,5 +1,14 @@
 # 更新日志
 
+## v1.5.0 候选版（未发布）
+
+- 在“设置 → 关于与配置”手动检查更新，或自行开启启动检查。下载后校验包名、SHA-256 和发布签名，安装前仍需确认。
+- ZIP 更新会先备份程序文件。替换失败、启动失败或新进程在 3 秒内以非零状态退出时，尝试恢复旧版。MSI 使用 Windows Installer 的安装事务。
+- 中文输入组合期间延后判断焦点切换，减少候选窗弹出时误隐藏。重复唤起时跳过不必要的窗口移动和缩放。
+- 文件查询等待超过 1.2 秒时结束本次界面等待，丢弃迟到的结果，避免覆盖后续搜索。
+
+v1.4.0 及更早版本须手动升级。升级前请退出托盘程序并备份个人数据。详见[更新与恢复](docs/guide.md#updates)。
+
 ## [v1.4.0](https://github.com/ttian99/wox-rust/releases/tag/v1.4.0)
 
 **Windows x64** · [ZIP 免安装版](https://github.com/ttian99/wox-rust/releases/download/v1.4.0/WoxRust-1.4.0-windows-x64.zip) · [MSI 安装版](https://github.com/ttian99/wox-rust/releases/download/v1.4.0/WoxRust-1.4.0-windows-x64.msi) · [完整变更](https://github.com/ttian99/wox-rust/compare/v1.3.0...v1.4.0)

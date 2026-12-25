@@ -39,3 +39,24 @@ foreach($action in 'FindRelatedProducts','LaunchConditions','InstallInitialize',
     $last=$seq
 }
 "MSI metadata verified $Previous -> $Current"
+
+foreach($pkg in $old,$new){
+    $db=$pkg.Database
+    foreach($field in 'ComponentId','Directory_','KeyPath'){
+        $sql="SELECT ~$field~ FROM ~Component~ WHERE ~Component~='Launcher'"
+        if((Read-Column $db $sql) -ne (Read-Column $old.Database $sql)){throw "Changed component $field"}
+    }
+    foreach($pair in @('INSTALLDIR Programs WoxRust','Programs LocalAppDataFolder Programs')){
+        $id,$parent,$name=$pair.Split(' ')
+        $filter="FROM ~Directory~ WHERE ~Directory~='$id'"
+        if((Read-Column $db "SELECT ~Directory_Parent~ $filter") -ne $parent -or
+           (Read-Column $db "SELECT ~DefaultDir~ $filter") -ne $name){throw "Unsafe folder $id"}
+    }
+    foreach($query in @("SELECT ~Name~ FROM ~_Tables~ WHERE ~Name~='RemoveFile' OR ~Name~='CustomAction'",
+                        "SELECT ~Component~ FROM ~Component~ WHERE ~Directory_~ <> 'INSTALLDIR'")){
+        $view=$db.OpenView($query.Replace('~',[char]96))
+        [void]$view.Execute()
+        try{if($view.Fetch()){throw "Review MSI data access $query"}}finally{[void]$view.Close()}
+    }
+}
+'MSI configuration isolation verified'

@@ -423,6 +423,16 @@ unsafe fn position(h: HWND, monitor: HMONITOR, flags: u32) {
         }),
         _ => (left, top),
     };
+    let mut rect = zeroed();
+    let mut flags = flags;
+    if GetWindowRect(h, &mut rect) != 0 {
+        if rect.left == left && rect.top == top {
+            flags |= SWP_NOMOVE
+        }
+        if rect.right - rect.left == width && rect.bottom - rect.top == height {
+            flags |= SWP_NOSIZE
+        }
+    }
     SetWindowPos(h, HWND_TOPMOST, left, top, width, height, flags);
 }
 pub unsafe fn app_icon(size: i32) -> HICON {
@@ -593,6 +603,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
             SendMessageW(h, WM_DISPLAYCHANGE, 0, 0);
             return 1;
         }
+        WM_TIMER if a == 94 => crate::panel::lookup_timer(h),
         WM_TIMER if a == 92 => {
             crate::panel::clip_expire(h);
             crate::panel::flush_clips();
@@ -656,14 +667,28 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
             // Resolve after activation settles, never steal focus from another app.
             // The shell can briefly report no foreground HWND during activation.
             // Wait for a real target before hiding, without taking focus back.
-            let transient = (b != 0 && IME.get()) || (b == 0 && GetForegroundWindow().is_null());
+            let transient = IME.get() || (b == 0 && GetForegroundWindow().is_null());
             if !transient || SetTimer(h, 89, 100, None) == 0 {
                 ShowWindow(h, SW_HIDE);
             }
         }
-        WM_TIMER if a == 89 => {
+        WM_ACTIVATE if a & 0xffff != 0 => {
             KillTimer(h, 89);
-            if GetForegroundWindow() != h
+            // Default processing must still deliver WM_SETFOCUS.
+            return DefWindowProcW(h, m, a, b);
+        }
+        WM_TIMER if a == 89 => {
+            let foreground = GetForegroundWindow();
+            if IME.get()
+                && foreground != h
+                && !foreground.is_null()
+                && GetAncestor(foreground, GA_ROOTOWNER) == h
+            {
+                // The IME still owns a candidate popup. Do not interrupt composition.
+                return 0;
+            }
+            KillTimer(h, 89);
+            if foreground != h
                 && IsWindowVisible(h) != 0
                 && crate::panel::appearance(|cfg| cfg.hide_on_blur)
             {
@@ -999,6 +1024,8 @@ pub fn run() {
             assert_eq!(GetFocus(), edit);
             SendMessageW(edit, WM_IME_STARTCOMPOSITION, 0, 0);
             SendMessageW(h, WM_ACTIVATE, 0, edit as isize);
+            assert_ne!(IsWindowVisible(h), 0);
+            SendMessageW(h, WM_ACTIVATE, 0, 0);
             assert_ne!(IsWindowVisible(h), 0);
             SendMessageW(edit, WM_IME_ENDCOMPOSITION, 0, 0);
             SendMessageW(h, WM_ACTIVATE, 0, 0);

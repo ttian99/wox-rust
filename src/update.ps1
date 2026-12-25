@@ -125,6 +125,9 @@ try {
                 }else{[IO.File]::Move($temp,$dest);$changed+=$file}
             }finally{if([IO.File]::Exists($temp)){[IO.File]::Delete($temp)}}
         }
+        $child=Start-Process -FilePath $exe -WorkingDirectory $dir -PassThru
+        if($child.WaitForExit(3000) -and $child.ExitCode -ne 0){throw 'Startup failed'}
+        $restart=$false
     }
 }catch{
     $failed=$true
