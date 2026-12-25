@@ -1,4 +1,6 @@
 #![allow(unsafe_op_in_unsafe_fn)]
+#[path = "settings_view.rs"]
+mod view;
 use crate::{
     config::{self, Config},
     panel,
@@ -7,6 +9,11 @@ use std::{
     cell::Cell,
     ptr::{null, null_mut},
 };
+use windows_sys::Win32::UI::Controls::{
+    ICC_BAR_CLASSES, INITCOMMONCONTROLSEX, InitCommonControlsEx, TBM_SETRANGEMAX, TBM_SETRANGEMIN,
+};
+const TBM_GETPOS: u32 = WM_USER;
+const SS_OWNERDRAW: u32 = 13;
 use windows_sys::{
     Win32::{
         Foundation::*,
@@ -46,44 +53,33 @@ fn lines(raw: &str) -> Vec<String> {
         .map(String::from)
         .collect()
 }
-unsafe fn preview(h: HWND) {
-    if GetDlgItem(h, 60).is_null() {
-        return;
-    }
-    let msg = match read(h) {
-        Ok(c) => {
-            if c.english {
-                format!(
-                    "{}   ·   {} rows   ·   {} folders   ·   {} web shortcuts",
-                    c.hotkey,
-                    c.rows,
-                    c.index.folders.len(),
-                    c.templates.len()
-                )
-            } else {
-                format!(
-                    "{}   ·   {} 行结果   ·   {} 个目录   ·   {} 个网页模板",
-                    c.hotkey,
-                    c.rows,
-                    c.index.folders.len(),
-                    c.templates.len()
-                )
-            }
-        }
-        Err(e) => e,
+pub(super) unsafe fn footer_hint(h: HWND, missing: bool) {
+    let en = panel::appearance(|cfg| cfg.english);
+    let msg = match (missing, en) {
+        (true, true) => w!("No matching settings"),
+        (true, false) => w!("未找到匹配的设置"),
+        (false, true) => w!("Ctrl+Tab  Switch page     Ctrl+S  Save"),
+        (false, false) => w!("Ctrl+Tab  切换分类     Ctrl+S  保存"),
     };
-    SetDlgItemTextW(h, 60, wide(&msg).as_ptr());
+    SetDlgItemTextW(h, 64, msg);
 }
-const PAGES: [&[i32]; 7] = [
+const PAGES: [&[i32]; 9] = [
     &[
-        10, 11, 12, 20, 21, 22, 23, 50, 51, 52, 53, 3, 70, 71, 72, 73,
+        10, 11, 12, 20, 21, 22, 70, 71, 72, 73, 190, 191, 192, 193, 194, 195, 196, 197,
     ],
-    &[24, 25, 26, 27, 28, 29, 74],
-    &[31, 32, 33, 34, 75, 76, 77, 78],
+    &[
+        24, 25, 26, 27, 28, 29, 74, 200, 201, 202, 203, 204, 205, 206, 207,
+    ],
+    &[31, 32, 33, 34, 75, 76, 77, 78, 215, 216, 217, 218],
     &[4, 79, 80, 110, 111, 112, 113, 114, 116, 120, 121],
-    &[35, 81, 36, 37, 38, 82, 83, 84, 85],
+    &[
+        35, 81, 36, 37, 38, 82, 83, 84, 85, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170,
+        171, 172, 173, 174, 180, 181, 182,
+    ],
     &[86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97],
     &[130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140],
+    &[23, 50, 150, 151, 208, 209, 210, 211],
+    &[3, 51, 52, 53, 152, 153, 212, 213, 214],
 ];
 unsafe fn cycle_page(h: HWND, backward: bool) {
     let n = PAGES.len();
@@ -95,6 +91,8 @@ unsafe fn cycle_page(h: HWND, backward: bool) {
     SetFocus(GetDlgItem(h, id as i32));
 }
 unsafe fn page(h: HWND, id: usize) {
+    footer_hint(h, false);
+    windows_sys::Win32::UI::Shell::DragAcceptFiles(h, (id == 42) as i32);
     for (i, controls) in PAGES.iter().enumerate() {
         let active = id == 40 + i;
         let button = GetDlgItem(h, 40 + i as i32);
@@ -133,6 +131,25 @@ unsafe fn choose(h: HWND, folder: bool) -> Result<Option<String>, String> {
     CoTaskMemFree(Some(p.0.cast()));
     let path = path.map_err(|e| e.to_string())?;
     Ok(Some(path))
+}
+unsafe fn open_folder(path: Option<std::path::PathBuf>) -> Result<(), String> {
+    let path = path
+        .filter(|p| p.is_dir())
+        .ok_or("目录不存在 / Folder unavailable")?;
+    let name = wide(&path.to_string_lossy());
+    if windows_sys::Win32::UI::Shell::ShellExecuteW(
+        null_mut(),
+        w!("open"),
+        name.as_ptr(),
+        null(),
+        null(),
+        SW_SHOW,
+    ) as isize
+        <= 32
+    {
+        return Err("无法打开目录 / Cannot open folder".into());
+    }
+    Ok(())
 }
 unsafe fn browse(h: HWND) -> Result<(), String> {
     let Some(path) = choose(h, true)? else {
@@ -276,7 +293,9 @@ unsafe fn populate(h: HWND, c: &Config) {
     ALIAS.list(h);
     WEB.list(h);
     for (id, on) in [
-        (20, c.english),
+        (190, c.show_on_start),
+        (191, c.hide_on_blur),
+        (192, c.footer),
         (22, c.pinyin),
         (24, c.files),
         (25, c.programs),
@@ -286,11 +305,15 @@ unsafe fn populate(h: HWND, c: &Config) {
     ] {
         check(h, id, on)
     }
-    for (id, n) in [(12, c.mode), (35, c.theme)] {
+    for (id, n) in [
+        (12, c.mode),
+        (35, c.theme),
+        (20, c.english as u8),
+        (193, c.placement),
+    ] {
         SendDlgItemMessageW(h, id, CB_SETCURSEL, n as _, 0);
     }
     repaint_theme(h, c.theme);
-    preview(h);
 }
 unsafe fn transfer(h: HWND, id: usize) -> Result<(), String> {
     use std::path::PathBuf;
@@ -352,7 +375,12 @@ unsafe fn read(h: HWND) -> Result<Config, String> {
         hotkey: text(h, 10),
         rows: text(h, 11).trim().parse().unwrap_or(0),
         mode: SendDlgItemMessageW(h, 12, CB_GETCURSEL, 0, 0) as u8,
-        english: checked(h, 20),
+        english: SendDlgItemMessageW(h, 20, CB_GETCURSEL, 0, 0) == 1,
+        show_on_start: checked(h, 190),
+        hide_on_blur: checked(h, 191),
+        footer: checked(h, 192),
+        placement: SendDlgItemMessageW(h, 193, CB_GETCURSEL, 0, 0) as u8,
+        clip_limit: text(h, 209).parse().unwrap_or_default(),
         startup: checked(h, 21),
         pinyin: checked(h, 22),
         files: checked(h, 24),
@@ -419,7 +447,8 @@ unsafe fn save(h: HWND) -> Result<(), String> {
 }
 thread_local! {static THEME:Cell<crate::ui::Colors>=const{Cell::new(crate::ui::DARK)};}
 unsafe fn repaint_theme(h: HWND, mode: u8) {
-    let c = crate::ui::palette(mode);
+    let c = crate::ui::palette(0);
+    view::select(h, mode);
     THEME.set(c);
     crate::ui::frame(h, c);
     RedrawWindow(
@@ -431,57 +460,87 @@ unsafe fn repaint_theme(h: HWND, mode: u8) {
 }
 unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
     match m {
-        WM_SETTINGCHANGE | WM_THEMECHANGED => {
+        WM_SETTINGCHANGE | WM_THEMECHANGED | WM_DWMCOLORIZATIONCOLORCHANGED => {
             let mode = SendDlgItemMessageW(h, 35, CB_GETCURSEL, 0, 0);
-            if mode == 0 {
-                repaint_theme(h, 0);
+            if mode >= 0 {
+                repaint_theme(h, mode as u8);
             }
             0
         }
-        WM_DRAWITEM if (40..=46).contains(&a) => {
-            let item = &*(b as *const windows_sys::Win32::UI::Controls::DRAWITEMSTRUCT);
-            let active = GetWindowLongPtrW(item.hwndItem, GWLP_USERDATA) != 0;
-            let dc = item.hDC;
-            let mut r = item.rcItem;
-            let gap = GetDpiForWindow(h) as i32 * 14 / 96;
-            SetDCBrushColor(
-                dc,
-                if active {
-                    THEME.get().selection
-                } else {
-                    THEME.get().side
-                },
-            );
-            FillRect(dc, &r, GetStockObject(DC_BRUSH));
-            if active {
-                let mut bar = r;
-                bar.right = bar.left + gap / 4;
-                SetDCBrushColor(dc, THEME.get().accent);
-                FillRect(dc, &bar, GetStockObject(DC_BRUSH));
+        WM_CONTEXTMENU if matches!(GetDlgCtrlID(a as HWND), 90 | 110 | 130) => {
+            if let Err(e) = view::list_menu(h, a as HWND, b) {
+                MessageBoxW(h, wide(&e).as_ptr(), w!("Wox Rust"), MB_ICONWARNING);
             }
-            let font = SelectObject(dc, GetWindowLongPtrW(h, GWLP_USERDATA) as _);
-            SetBkMode(dc, TRANSPARENT as _);
-            SetTextColor(
-                dc,
-                if active {
-                    THEME.get().accent
-                } else {
-                    THEME.get().text
-                },
+            0
+        }
+        WM_DPICHANGED if !GetDlgItem(h, 153).is_null() => {
+            let r = &*(b as *const RECT);
+            view::fonts(h);
+            SetWindowPos(
+                h,
+                null_mut(),
+                r.left,
+                r.top,
+                r.right - r.left,
+                r.bottom - r.top,
+                SWP_NOZORDER | SWP_NOACTIVATE,
             );
-            r.left += gap;
-            let mut title = wide(&text(h, a as i32));
-            DrawTextW(
-                dc,
-                title.as_mut_ptr(),
-                -1,
-                &mut r,
-                DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
-            );
-            SelectObject(dc, font);
-            if item.itemState & 16 != 0 {
-                DrawFocusRect(dc, &item.rcItem);
+            view::layout(h);
+            0
+        }
+        WM_SIZE if a != SIZE_MINIMIZED as usize => {
+            view::layout(h);
+            0
+        }
+        WM_GETMINMAXINFO => {
+            let min = &mut *(b as *mut MINMAXINFO);
+            let d = GetDpiForWindow(h) as i32;
+            min.ptMinTrackSize = POINT {
+                x: 812 * d / 96,
+                y: 600 * d / 96,
+            };
+            0
+        }
+        WM_HSCROLL if !((b as HWND).is_null()) => {
+            let id = GetDlgCtrlID(b as HWND);
+            if (180..=182).contains(&id) {
+                let n = SendMessageW(b as HWND, TBM_GETPOS, 0, 0);
+                SetDlgItemTextW(h, id - 144, wide(&n.to_string()).as_ptr());
             }
+            0
+        }
+        WM_DROPFILES => {
+            view::drop_dirs(h, a as _);
+            0
+        }
+        WM_MEASUREITEM if matches!(a, 12 | 20 | 35 | 193 | 90 | 110 | 130) => {
+            let item = &mut *(b as *mut windows_sys::Win32::UI::Controls::MEASUREITEMSTRUCT);
+            item.itemHeight = 32 * GetDpiForWindow(h) / 96;
+            1
+        }
+        WM_DRAWITEM if matches!(a, 12 | 20 | 35 | 193) => {
+            view::choice(&*(b as *const windows_sys::Win32::UI::Controls::DRAWITEMSTRUCT));
+            1
+        }
+        WM_DRAWITEM if matches!(a, 90 | 110 | 130) => {
+            view::list_row(
+                h,
+                &*(b as *const windows_sys::Win32::UI::Controls::DRAWITEMSTRUCT),
+            );
+            1
+        }
+        WM_DRAWITEM if (160..=173).contains(&a) => {
+            view::tile(
+                h,
+                &*(b as *const windows_sys::Win32::UI::Controls::DRAWITEMSTRUCT),
+            );
+            1
+        }
+        WM_DRAWITEM if (40..=48).contains(&a) => {
+            view::navigation(
+                h,
+                &*(b as *const windows_sys::Win32::UI::Controls::DRAWITEMSTRUCT),
+            );
             1
         }
         WM_DRAWITEM => {
@@ -514,7 +573,15 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
                 dc,
                 if disabled {
                     c.muted
-                } else if primary && !down {
+                } else if matches!(a, 94 | 114 | 134 | 210 | 211) && !down {
+                    if crate::themes::dark(c.bg) {
+                        0x8888ff
+                    } else {
+                        0x3020b4
+                    }
+                } else if down {
+                    c.active
+                } else if primary {
                     c.bg
                 } else {
                     c.text
@@ -537,60 +604,85 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
             1
         }
         WM_ERASEBKGND => {
-            let mut r = std::mem::zeroed();
-            GetClientRect(h, &mut r);
-            SetDCBrushColor(a as _, THEME.get().bg);
-            FillRect(a as _, &r, GetStockObject(DC_BRUSH));
-            r.right = GetDpiForWindow(h) as i32 * 152 / 96;
-            SetDCBrushColor(a as _, THEME.get().side);
-            FillRect(a as _, &r, GetStockObject(DC_BRUSH));
-            let d = GetDpiForWindow(h) as i32;
-            let left = r.right + 24 * d / 96;
-            GetClientRect(h, &mut r);
-            SetDCBrushColor(a as _, THEME.get().edge);
-            for y in [64, 460] {
-                let top = y * d / 96;
-                FillRect(
-                    a as _,
-                    &RECT {
-                        left,
-                        top,
-                        right: r.right - 24 * d / 96,
-                        bottom: top + 1,
-                    },
-                    GetStockObject(DC_BRUSH),
-                );
-            }
+            view::background(h, a as _);
             1
         }
         WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX | WM_CTLCOLORBTN => {
             let c = THEME.get();
             let id = GetDlgCtrlID(b as _);
-            let bg = if matches!(id, 62 | 63) || m == WM_CTLCOLOREDIT || m == WM_CTLCOLORLISTBOX {
-                c.side
-            } else {
-                c.bg
-            };
+            let bg =
+                if matches!(id, 62 | 63 | 65) || m == WM_CTLCOLOREDIT || m == WM_CTLCOLORLISTBOX {
+                    c.side
+                } else {
+                    c.bg
+                };
             SetDCBrushColor(a as _, bg);
             SetBkColor(a as _, bg);
             SetTextColor(
                 a as _,
                 match id {
-                    60 | 64 | 65 => c.muted,
+                    64 | 65 | 200..=206 | 151 | 121 | 85 | 78 => c.muted,
                     61 | 62 => c.accent,
                     _ => c.text,
                 },
             );
             GetStockObject(DC_BRUSH) as _
         }
+        WM_TIMER if a == 1 => {
+            if GetWindowLongPtrW(GetDlgItem(h, 41), GWLP_USERDATA) != 0 {
+                let state = panel::source_status(panel::appearance(|c| c.english));
+                if text(h, 206) != state {
+                    SetDlgItemTextW(h, 206, wide(&state).as_ptr());
+                }
+            }
+            0
+        }
         WM_COMMAND => {
             let result = match a & 65535 {
+                12 | 20 | 35 | 193 if matches!((a >> 16) as u32, CBN_DROPDOWN | CBN_CLOSEUP) => {
+                    view::dropdown(b as HWND, (a >> 16) as u32 == CBN_DROPDOWN);
+                    Ok(())
+                }
+                66 if a >> 16 == EN_CHANGE as usize => {
+                    view::search(h, false);
+                    Ok(())
+                }
+                160..=172 | 174 => {
+                    let mode = if a == 174 { 0 } else { (a & 65535) - 160 };
+                    if a == 174 {
+                        let def = Config::default();
+                        for (id, n) in [(36, def.width), (37, def.font), (38, def.opacity as i32)] {
+                            SetDlgItemTextW(h, id, wide(&n.to_string()).as_ptr());
+                        }
+                    }
+                    SendDlgItemMessageW(h, 35, CB_SETCURSEL, mode, 0);
+                    view::select(h, mode as u8);
+                    Ok(())
+                }
+                36..=38 if a >> 16 == EN_CHANGE as usize => {
+                    view::sync_bar(h, (a & 65535) as i32);
+                    Ok(())
+                }
                 35 if a >> 16 == CBN_SELCHANGE as usize => {
                     repaint_theme(h, SendDlgItemMessageW(h, 35, CB_GETCURSEL, 0, 0) as u8);
                     Ok(())
                 }
-                40..=46 => {
+                40..=48 => {
                     page(h, a & 65535);
+                    Ok(())
+                }
+                90 | 110 | 130 if a >> 16 == LBN_DBLCLK as usize => {
+                    SetFocus(GetDlgItem(h, (a & 65535) as i32 + 2));
+                    Ok(())
+                }
+                215 | 216 => view::folder_action(h, a == 216),
+                217 | 218 => {
+                    let n = text(h, 32).parse::<i32>().unwrap_or(0).clamp(0, 8);
+                    SetDlgItemTextW(
+                        h,
+                        32,
+                        wide(&(n + if a == 217 { -1 } else { 1 }).clamp(0, 8).to_string()).as_ptr(),
+                    );
                     Ok(())
                 }
                 90 if a >> 16 == LBN_SELCHANGE as usize => ALIAS.edit(h, 0),
@@ -599,6 +691,59 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
                 110 if a >> 16 == LBN_SELCHANGE as usize => WEB.edit(h, 0),
                 113 | 114 | 116 => WEB.edit(h, (a & 65535) - 110),
                 93..=97 => ALIAS.edit(h, (a & 65535) - 90),
+                196 | 197 => {
+                    let n = text(h, 11).parse::<i32>().unwrap_or(6).clamp(1, 10);
+                    let next = (n + if a == 196 { -1 } else { 1 }).clamp(1, 10);
+                    SetDlgItemTextW(h, 11, wide(&next.to_string()).as_ptr());
+                    Ok(())
+                }
+                207 => {
+                    panel::rebuild_index();
+                    SendMessageW(h, WM_TIMER, 1, 0);
+                    Ok(())
+                }
+                210 | 211 => {
+                    let prompt = if a == 210 {
+                        w!(
+                            "立即清空搜索历史和学习排序？收藏和置顶将保留。\nClear history and learned rankings now? Favorites and pins are kept."
+                        )
+                    } else {
+                        w!(
+                            "立即清空全部剪贴板历史（含收藏）？\nClear clipboard history including starred entries now?"
+                        )
+                    };
+                    if MessageBoxW(
+                        h,
+                        prompt,
+                        w!("Wox Rust"),
+                        MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING,
+                    ) == IDYES
+                    {
+                        panel::clear_history(a == 211);
+                    }
+                    Ok(())
+                }
+                212 | 213 => open_folder(if a == 213 {
+                    Some(crate::worker::home())
+                } else {
+                    std::env::current_exe()
+                        .ok()
+                        .and_then(|p| p.parent().map(|d| d.to_owned()))
+                }),
+                214 => {
+                    if MessageBoxW(
+                        h,
+                        w!(
+                            "重置常规、外观、来源、目录和搜索模板？保留插件、启动项、CMD 及隐私选项。保存后生效。\nReset preferences? Plugins, login, CMD and privacy settings are kept until changed."
+                        ),
+                        w!("Wox Rust"),
+                        MB_YESNO | MB_DEFBUTTON2,
+                    ) == IDYES
+                    {
+                        populate(h, &Config::default());
+                    }
+                    Ok(())
+                }
                 34 => browse(h),
                 51..=53 => transfer(h, a & 65535),
                 1 => save(h),
@@ -610,16 +755,15 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
                 }
                 _ => Ok(()),
             };
-            if (3..=39).contains(&(a & 65535)) {
-                preview(h)
-            }
             if let Err(e) = result {
                 MessageBoxW(h, wide(&e).as_ptr(), w!("Wox Rust"), MB_ICONWARNING);
             }
             0
         }
         WM_DESTROY => {
-            DeleteObject(GetWindowLongPtrW(GetDlgItem(h, 61), GWLP_USERDATA) as _);
+            for id in [61, 64, 73] {
+                DeleteObject(GetWindowLongPtrW(GetDlgItem(h, id), GWLP_USERDATA) as _);
+            }
             WINDOW.set(null_mut());
             DeleteObject(GetWindowLongPtrW(h, GWLP_USERDATA) as _);
             0
@@ -632,11 +776,54 @@ pub unsafe fn dialog(msg: &MSG) -> bool {
     if h.is_null() {
         return false;
     }
+    if matches!(msg.message, WM_KEYDOWN | WM_SYSKEYDOWN) && msg.hwnd == GetDlgItem(h, 10) {
+        let key = msg.wParam as u16;
+        let ctrl = GetKeyState(VK_CONTROL as i32) < 0;
+        let alt = GetKeyState(VK_MENU as i32) < 0;
+        let shift = GetKeyState(VK_SHIFT as i32) < 0;
+        if (ctrl || alt)
+            && (key == VK_SPACE || (VK_0..=VK_9).contains(&key) || (VK_A..=VK_Z).contains(&key))
+            && !(ctrl
+                && !alt
+                && !shift
+                && matches!(key, VK_S | VK_F | VK_A | VK_X | VK_C | VK_V | VK_Z))
+        {
+            let mut value = String::new();
+            if ctrl {
+                value.push_str("Ctrl+");
+            }
+            if alt {
+                value.push_str("Alt+");
+            }
+            if shift {
+                value.push_str("Shift+");
+            }
+            if key == VK_SPACE {
+                value.push_str("Space")
+            } else {
+                value.push(key as u8 as char);
+            }
+            SetDlgItemTextW(h, 10, wide(&value).as_ptr());
+            return true;
+        }
+    }
+    if msg.message == WM_KEYDOWN
+        && msg.hwnd == GetDlgItem(h, 66)
+        && msg.wParam == VK_RETURN as usize
+    {
+        view::search(h, true);
+        return true;
+    }
     if msg.message == WM_KEYDOWN
         && (msg.hwnd == h || IsChild(h, msg.hwnd) != 0)
         && GetKeyState(VK_CONTROL as i32) < 0
     {
         match msg.wParam as u16 {
+            VK_F => {
+                SetFocus(GetDlgItem(h, 66));
+                SendDlgItemMessageW(h, 66, 0xb1, 0, -1);
+                return true;
+            }
             VK_TAB => {
                 cycle_page(h, GetKeyState(VK_SHIFT as i32) < 0);
                 return true;
@@ -670,7 +857,12 @@ pub unsafe fn show(owner: HWND) {
         ..std::mem::zeroed()
     };
     RegisterClassW(&wc);
-    let style = WS_CAPTION | WS_SYSMENU;
+    view::reset();
+    InitCommonControlsEx(&INITCOMMONCONTROLSEX {
+        dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as _,
+        dwICC: ICC_BAR_CLASSES,
+    });
+    let style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
     let mut cursor = std::mem::zeroed();
     GetCursorPos(&mut cursor);
     let mut monitor: MONITORINFO = std::mem::zeroed();
@@ -707,12 +899,12 @@ pub unsafe fn show(owner: HWND) {
     let mut r = RECT {
         left: 0,
         top: 0,
-        right: px(772),
-        bottom: px(520),
+        right: px(880),
+        bottom: px(588),
     };
     windows_sys::Win32::UI::HiDpi::AdjustWindowRectExForDpi(&mut r, style, 0, 0, d as _);
-    let width = r.right - r.left;
-    let height = r.bottom - r.top;
+    let width = (r.right - r.left).min(work.right - work.left);
+    let height = (r.bottom - r.top).min(work.bottom - work.top);
     SetWindowPos(
         h,
         HWND_TOP,
@@ -722,26 +914,13 @@ pub unsafe fn show(owner: HWND) {
         height,
         0,
     );
-    let font = CreateFontW(
-        -px(15),
-        0,
-        0,
-        0,
-        400,
-        0,
-        0,
-        0,
-        1,
-        0,
-        0,
-        5,
-        0,
-        w!("Microsoft YaHei UI"),
-    );
-    SetWindowLongPtrW(h, GWLP_USERDATA, font as _);
     let add = |id: i32, kind: &str, title: &str, x, y, width, height, extra: u32| {
         let extra = if kind == "BUTTON" && extra <= 1 {
             BS_OWNERDRAW as u32
+        } else if kind == "COMBOBOX" {
+            extra | (CBS_OWNERDRAWFIXED | CBS_HASSTRINGS) as u32
+        } else if kind == "EDIT" && width > 0 {
+            extra & !WS_BORDER
         } else {
             extra
         };
@@ -750,7 +929,7 @@ pub unsafe fn show(owner: HWND) {
             wide(kind).as_ptr(),
             wide(title).as_ptr(),
             WS_CHILD | WS_VISIBLE | extra | if kind == "STATIC" { 0 } else { WS_TABSTOP },
-            px(if (40..=46).contains(&id) || matches!(id, 62 | 63) {
+            px(if (40..=48).contains(&id) || matches!(id, 62 | 63) {
                 x
             } else {
                 x + 152
@@ -763,45 +942,34 @@ pub unsafe fn show(owner: HWND) {
             inst,
             null(),
         );
-        SendMessageW(child, WM_SETFONT, font as _, 1);
+        view::register(child, id, kind, x, y, width, height, extra);
         child
     };
     let label = |zh, english| if en { english } else { zh };
-    let logo = add(63, "STATIC", "", 18, 24, 26, 26, 3 | 0x40);
+    add(
+        66,
+        "EDIT",
+        "",
+        192,
+        14,
+        404,
+        36,
+        WS_BORDER | ES_AUTOHSCROLL as u32,
+    );
+    let logo = add(63, "STATIC", "", 18, 19, 26, 26, 3 | 0x40);
     SendMessageW(logo, 0x170, crate::ui::app_icon(px(26)) as _, 0);
-    let brand = add(62, "STATIC", "Wox Rust", 52, 26, 96, 30, 0);
-    let title = add(61, "STATIC", "", 24, 24, 388, 36, 0);
+    add(62, "STATIC", "Wox Rust", 52, 19, 116, 30, 0);
+    add(61, "STATIC", "", 24, 18, 152, 36, 0);
     add(
         65,
         "STATIC",
         concat!("v", env!("CARGO_PKG_VERSION")),
-        502,
-        30,
-        94,
         24,
-        2,
+        0,
+        136,
+        24,
+        0,
     );
-    let heading = CreateFontW(
-        -px(19),
-        0,
-        0,
-        0,
-        600,
-        0,
-        0,
-        0,
-        1,
-        0,
-        0,
-        5,
-        0,
-        w!("Microsoft YaHei UI"),
-    );
-    if !heading.is_null() {
-        SendMessageW(brand, WM_SETFONT, heading as _, 1);
-        SendMessageW(title, WM_SETFONT, heading as _, 1);
-        SetWindowLongPtrW(title, GWLP_USERDATA, heading as _);
-    }
     for (i, title) in [
         label("常规", "General"),
         label("搜索来源", "Sources"),
@@ -810,6 +978,8 @@ pub unsafe fn show(owner: HWND) {
         label("外观", "Appearance"),
         label("快捷命令", "Aliases"),
         label("插件", "Plugins"),
+        label("隐私与历史", "Privacy"),
+        label("关于与配置", "About"),
     ]
     .iter()
     .enumerate()
@@ -820,8 +990,8 @@ pub unsafe fn show(owner: HWND) {
             title,
             8,
             72 + i as i32 * 46,
-            136,
-            42,
+            160,
+            40,
             BS_OWNERDRAW as u32,
         );
     }
@@ -853,11 +1023,67 @@ pub unsafe fn show(owner: HWND) {
     SendMessageW(combo, CB_SETCURSEL, c.mode as _, 0);
     caption(
         73,
-        label("界面与隐私", "Interface and privacy"),
+        label("启动与搜索行为", "Startup and search"),
         24,
-        234,
+        244,
         420,
     );
+    caption(194, label("窗口位置", "Window position"), 312, 160, 260);
+    caption(195, label("界面语言", "Language"), 24, 398, 200);
+    for (id, x, y, names, n) in [
+        (
+            20,
+            312,
+            394,
+            vec!["简体中文", "English"],
+            c.english as usize,
+        ),
+        (
+            193,
+            312,
+            188,
+            vec![
+                label("靠上", "Upper"),
+                label("居中", "Center"),
+                label("记住拖动位置（本次运行）", "Remember this session"),
+            ],
+            c.placement as usize,
+        ),
+    ] {
+        let combo = add(id, "COMBOBOX", "", x, y, 260, 140, 3 | WS_VSCROLL);
+        for name in names {
+            SendMessageW(combo, CB_ADDSTRING, 0, wide(name).as_ptr() as _);
+        }
+        SendMessageW(combo, CB_SETCURSEL, n, 0);
+    }
+    for (id, title, x, y, on) in [
+        (
+            190,
+            label("启动时显示搜索框", "Show launcher on start"),
+            24,
+            276,
+            c.show_on_start,
+        ),
+        (
+            191,
+            label("失去焦点时隐藏", "Hide on focus loss"),
+            312,
+            316,
+            c.hide_on_blur,
+        ),
+        (
+            192,
+            label("显示底部快捷提示", "Show shortcut hints"),
+            24,
+            356,
+            c.footer,
+        ),
+    ] {
+        add(id, "BUTTON", title, x, y, 260, 28, 3);
+        check(h, id, on);
+    }
+    add(196, "BUTTON", "−", 440, 108, 40, 32, 0);
+    add(197, "BUTTON", "+", 488, 108, 40, 32, 0);
     caption(74, label("启用的搜索来源", "Enabled sources"), 24, 82, 420);
     let flags = [
         c.english,
@@ -901,23 +1127,51 @@ pub unsafe fn show(owner: HWND) {
 
     for (i, on) in flags.into_iter().enumerate() {
         let id = 20 + i as i32;
-        let y = if i < 4 {
-            264 + i as i32 / 2 * 36
-        } else {
-            124 + (i as i32 - 4) / 2 * 48
+        if i == 0 {
+            continue;
+        }
+        let (x, y, width) = match i {
+            1 => (312, 276, 260),
+            2 => (24, 316, 260),
+            3 => (24, 130, 572),
+            _ => (
+                24 + ((i as i32 - 4) % 2) * 288,
+                116 + (i as i32 - 4) / 2 * 78,
+                266,
+            ),
         };
-        add(
-            id,
-            "BUTTON",
-            labels[i],
-            24 + i as i32 % 2 * 288,
-            y,
-            260,
-            28,
-            3,
-        );
+        add(id, "BUTTON", labels[i], x, y, width, 28, 3);
         check(h, id, on)
     }
+    for (i, hint) in [
+        label("使用 Everything 查找文件", "Find files with Everything"),
+        label(
+            "开始菜单、桌面和自定义目录",
+            "Start menu, desktop and folders",
+        ),
+        label("例如 g rust", "Example: g rust"),
+        label("通过 > 执行命令", "Run commands with >"),
+        label("例如 12 * 8", "Example: 12 * 8"),
+        label("打开网址和本地路径", "Open URLs and paths"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let i = i as i32;
+        caption(200 + i, hint, 24 + i % 2 * 288, 148 + i / 2 * 78, 270);
+    }
+    caption(206, &panel::source_status(en), 24, 352, 568);
+    add(
+        207,
+        "BUTTON",
+        label("重建索引", "Rebuild index"),
+        24,
+        388,
+        150,
+        34,
+        0,
+    );
+    SetTimer(h, 1, 2000, None);
     add(
         3,
         "BUTTON",
@@ -932,12 +1186,12 @@ pub unsafe fn show(owner: HWND) {
     caption(
         75,
         label(
-            "便携程序目录 · 每行一个绝对路径",
+            "程序目录 · 可拖入文件夹，每行一个路径",
             "Portable apps · one absolute path per line",
         ),
         24,
         82,
-        450,
+        432,
     );
     add(
         34,
@@ -957,7 +1211,7 @@ pub unsafe fn show(owner: HWND) {
         112,
         572,
         96,
-        multi,
+        multi | ES_AUTOHSCROLL as u32,
     );
     caption(
         76,
@@ -1009,6 +1263,28 @@ pub unsafe fn show(owner: HWND) {
         378,
         570,
     );
+    add(
+        215,
+        "BUTTON",
+        label("打开当前目录", "Open folder"),
+        24,
+        410,
+        150,
+        30,
+        0,
+    );
+    add(
+        216,
+        "BUTTON",
+        label("移除当前行", "Remove row"),
+        184,
+        410,
+        150,
+        30,
+        0,
+    );
+    add(217, "BUTTON", "−", 500, 221, 40, 30, 0);
+    add(218, "BUTTON", "+", 548, 221, 40, 30, 0);
     let raw = add(30, "EDIT", &config::render(&c), 0, 0, 0, 0, multi);
     ShowWindow(raw, SW_HIDE);
     caption(
@@ -1029,7 +1305,7 @@ pub unsafe fn show(owner: HWND) {
         106,
         572,
         112,
-        WS_BORDER | WS_VSCROLL | (LBS_NOTIFY | LBS_NOINTEGRALHEIGHT) as u32,
+        (LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS) as u32,
     );
     caption(80, label("关键词", "Keyword"), 24, 232, 120);
     caption(120, label("搜索网址", "Search URL"), 164, 232, 380);
@@ -1059,20 +1335,8 @@ pub unsafe fn show(owner: HWND) {
     );
     add(114, "BUTTON", label("删除", "Delete"), 492, 334, 104, 34, 0);
     WEB.list(h);
-    add(60, "STATIC", "", 24, 426, 570, 36, 0);
-    add(
-        64,
-        "STATIC",
-        label(
-            "Ctrl+Tab  切换分类     Ctrl+S  保存",
-            "Ctrl+Tab  Switch page     Ctrl+S  Save",
-        ),
-        24,
-        474,
-        330,
-        26,
-        0,
-    );
+    add(64, "STATIC", "", 24, 474, 330, 26, 0);
+    footer_hint(h, false);
     add(1, "BUTTON", label("保存", "Save"), 382, 466, 100, 34, 1);
     add(2, "BUTTON", label("取消", "Cancel"), 496, 466, 100, 34, 0);
     caption(
@@ -1082,7 +1346,7 @@ pub unsafe fn show(owner: HWND) {
         82,
         270,
     );
-    let theme = add(35, "COMBOBOX", "", 312, 78, 270, 160, 3 | WS_VSCROLL);
+    let theme = add(35, "COMBOBOX", "", 312, 74, 270, 320, 3 | WS_VSCROLL);
     for choice in [
         label("跟随系统", "System"),
         label("浅色", "Light"),
@@ -1090,7 +1354,56 @@ pub unsafe fn show(owner: HWND) {
     ] {
         SendMessageW(theme, CB_ADDSTRING, 0, wide(choice).as_ptr() as _);
     }
+    for name in crate::themes::NAMES {
+        SendMessageW(
+            theme,
+            CB_ADDSTRING,
+            0,
+            wide(&format!("Wox · {name}")).as_ptr() as _,
+        );
+    }
     SendMessageW(theme, CB_SETCURSEL, c.theme as _, 0);
+    for (i, name) in [
+        label("跟随系统", "Auto"),
+        label("浅色", "Light"),
+        label("深色", "Dark"),
+        "Black & White",
+        "Blur Black",
+        "Blur White",
+        "Dark",
+        "Gray",
+        "Light",
+        "Metro Server",
+        "Pink",
+        "System Dark",
+        "System Light",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let i = i as i32;
+        add(
+            160 + i,
+            "BUTTON",
+            name,
+            24 + (i % 7) * 82,
+            110 + (i / 7) * 54,
+            78,
+            51,
+            0,
+        );
+    }
+    add(
+        174,
+        "BUTTON",
+        label("恢复默认", "Reset"),
+        516,
+        170,
+        80,
+        32,
+        0,
+    );
+    add(173, "STATIC", "", 24, 220, 572, 82, SS_OWNERDRAW as u32);
     for (id, title, value) in [
         (
             36,
@@ -1108,18 +1421,27 @@ pub unsafe fn show(owner: HWND) {
             c.opacity as i32,
         ),
     ] {
-        let y = 140 + (id - 36) * 60;
-        caption(id + 46, title, 24, y, 280);
+        let y = 316 + (id - 36) * 36;
+        let bar = add(id + 144, "msctls_trackbar32", "", 225, y - 3, 270, 28, 16);
+        let (min, max) = match id {
+            36 => (480, 1200),
+            37 => (14, 19),
+            _ => (70, 100),
+        };
+        SendMessageW(bar, TBM_SETRANGEMIN, 0, min);
+        SendMessageW(bar, TBM_SETRANGEMAX, 1, max);
+        caption(id + 46, title, 24, y, 198);
         add(
             id,
             "EDIT",
             &value.to_string(),
-            312,
+            512,
             y - 4,
-            130,
-            30,
+            84,
+            28,
             WS_BORDER | 8192,
         );
+        view::sync_bar(h, id);
     }
     caption(
         85,
@@ -1128,8 +1450,8 @@ pub unsafe fn show(owner: HWND) {
             "Defaults 800 / 17 / 100%. Save and reopen to apply.",
         ),
         24,
-        340,
-        574,
+        422,
+        568,
     );
     let raw = add(39, "EDIT", &c.aliases, 0, 0, 0, 0, multi);
     ShowWindow(raw, SW_HIDE);
@@ -1151,7 +1473,7 @@ pub unsafe fn show(owner: HWND) {
         105,
         572,
         120,
-        WS_BORDER | WS_VSCROLL | (LBS_NOTIFY | LBS_NOINTEGRALHEIGHT) as u32,
+        (LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS) as u32,
     );
     caption(87, label("别名", "Alias"), 24, 238, 120);
     caption(
@@ -1210,12 +1532,12 @@ pub unsafe fn show(owner: HWND) {
         50,
         "BUTTON",
         label(
-            "剪贴板历史（仅内存，30 条）",
-            "Clipboard history (30 in memory)",
+            "剪贴板历史（仅在内存中保留）",
+            "Clipboard history (in memory)",
         ),
-        252,
-        350,
-        338,
+        24,
+        186,
+        572,
         32,
         3,
     );
@@ -1269,7 +1591,7 @@ pub unsafe fn show(owner: HWND) {
         105,
         572,
         120,
-        WS_BORDER | WS_VSCROLL | (LBS_NOTIFY | LBS_NOINTEGRALHEIGHT) as u32,
+        (LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS) as u32,
     );
     caption(139, label("名称", "Name"), 24, 238, 130);
     caption(
@@ -1304,10 +1626,103 @@ pub unsafe fn show(owner: HWND) {
         0,
     );
     add(134, "BUTTON", label("删除", "Delete"), 492, 310, 104, 32, 0);
+    caption(
+        208,
+        label("剪贴板记录上限（1–100）", "Clipboard limit (1–100)"),
+        24,
+        274,
+        300,
+    );
+    add(
+        209,
+        "EDIT",
+        &c.clip_limit.to_string(),
+        338,
+        270,
+        90,
+        28,
+        WS_BORDER | 8192,
+    );
+    add(
+        210,
+        "BUTTON",
+        label("清空历史和学习排序", "Clear history and ranking"),
+        24,
+        344,
+        250,
+        34,
+        0,
+    );
+    add(
+        211,
+        "BUTTON",
+        label("清空剪贴板记录", "Clear clipboard history"),
+        304,
+        344,
+        250,
+        34,
+        0,
+    );
+    add(
+        212,
+        "BUTTON",
+        label("打开程序目录", "Open program folder"),
+        24,
+        146,
+        180,
+        34,
+        0,
+    );
+    add(
+        213,
+        "BUTTON",
+        label("打开配置目录", "Open config folder"),
+        214,
+        146,
+        180,
+        34,
+        0,
+    );
+    add(
+        214,
+        "BUTTON",
+        label("恢复默认设置", "Reset preferences"),
+        404,
+        146,
+        180,
+        34,
+        0,
+    );
+    caption(150, label("隐私与历史", "Privacy and history"), 24, 86, 540);
+    caption(
+        151,
+        label(
+            "关闭剪贴板历史会清空内存中的记录。",
+            "Turning off clipboard history clears its in-memory entries.",
+        ),
+        24,
+        230,
+        560,
+    );
+    caption(
+        152,
+        concat!("Wox Rust    ", env!("CARGO_PKG_VERSION")),
+        24,
+        90,
+        560,
+    );
+    caption(
+        153,
+        label("配置迁移与备份", "Import and backup"),
+        24,
+        308,
+        560,
+    );
+    view::fonts(h);
+    view::layout(h);
     PLUGIN.list(h);
     repaint_theme(h, c.theme);
     page(h, 40);
-    preview(h);
     if cfg!(test) && owner.is_null() {
         return;
     }
@@ -1334,15 +1749,59 @@ unsafe fn import(h: HWND, web: bool) -> Result<(), String> {
             SetDlgItemTextW(h, 30, wide(&config::render(&c)).as_ptr());
             WEB.list(h);
         } else {
-            check(h, 20, c.english);
+            SendDlgItemMessageW(h, 20, CB_SETCURSEL, c.english as _, 0);
             check(h, 22, c.pinyin);
             SetDlgItemTextW(h, 11, wide(&c.rows.to_string()).as_ptr());
             SendDlgItemMessageW(h, 12, CB_SETCURSEL, c.mode as _, 0);
+            SendDlgItemMessageW(h, 35, CB_SETCURSEL, c.theme as _, 0);
+            repaint_theme(h, c.theme);
         }
     }
     Ok(())
 }
 
+#[test]
+fn layout_bounds() {
+    unsafe {
+        show(null_mut());
+        let h = WINDOW.get();
+        let dpi = GetDpiForWindow(h) as i32;
+        for (width, height) in [(812, 600), (896, 659), (1120, 810)] {
+            SetWindowPos(
+                h,
+                null_mut(),
+                0,
+                0,
+                width * dpi / 96,
+                height * dpi / 96,
+                SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE,
+            );
+            for (page_no, ids) in PAGES.iter().enumerate() {
+                page(h, 40 + page_no);
+                let mut previous: Vec<(i32, RECT)> = Vec::new();
+                for id in ids
+                    .iter()
+                    .copied()
+                    .chain([40, 48, 61, 62, 63, 66, 65, 64, 1, 2])
+                {
+                    let mut r = std::mem::zeroed();
+                    assert_ne!(GetWindowRect(GetDlgItem(h, id), &mut r), 0);
+                    for (other, b) in &previous {
+                        assert!(
+                            r.left >= b.right
+                                || r.right <= b.left
+                                || r.top >= b.bottom
+                                || r.bottom <= b.top,
+                            "page {page_no}: {id} overlaps {other} at {width}x{height}"
+                        );
+                    }
+                    previous.push((id, r));
+                }
+            }
+        }
+        DestroyWindow(h);
+    }
+}
 #[test]
 fn preferences_roundtrip() {
     unsafe {
@@ -1350,19 +1809,52 @@ fn preferences_roundtrip() {
         let h = WINDOW.get();
         assert!(!h.is_null());
         cycle_page(h, true);
-        assert_eq!(text(h, 61), text(h, 46));
+        assert_eq!(text(h, 61), text(h, 48));
         cycle_page(h, false);
         assert_eq!(text(h, 61), text(h, 40));
         let original = panel::config().0;
+        for i in 0..crate::themes::NAMES.len() {
+            let id = crate::themes::FIRST as usize + i;
+            assert_eq!(SendDlgItemMessageW(h, 35, CB_SETCURSEL, id, 0), id as isize);
+            SendMessageW(h, WM_COMMAND, 35 | ((CBN_SELCHANGE as usize) << 16), 0);
+            assert_eq!(read(h).unwrap().theme, id as u8);
+            assert_eq!(view::selected(), id as u8);
+        }
         for (mode, name) in [(1, "general-light"), (2, "general-dark")] {
             SendDlgItemMessageW(h, 35, CB_SETCURSEL, mode, 0);
             SendMessageW(h, WM_COMMAND, 35 | ((CBN_SELCHANGE as usize) << 16), 0);
-            assert_eq!(THEME.get().bg, crate::ui::palette(mode as u8).bg);
+            assert_eq!(THEME.get().bg, crate::ui::palette(0).bg);
+            THEME.set(crate::ui::palette(mode as u8));
             crate::ui::desktop_test::snapshot(h, name);
+            if std::env::var_os("WOX_RENDER_TEST").is_some() {
+                let ctrl = GetDlgItem(h, 12);
+                SendMessageW(ctrl, CB_SHOWDROPDOWN, 1, 0);
+                assert_ne!(SendMessageW(ctrl, CB_GETDROPPEDSTATE, 0, 0), 0);
+                crate::ui::desktop_test::snapshot(
+                    view::popup_list(ctrl),
+                    &format!("settings-menu-{mode}"),
+                );
+                SendMessageW(ctrl, CB_SHOWDROPDOWN, 0, 0);
+            }
+            if mode == 2 {
+                page(h, 44);
+                crate::ui::desktop_test::snapshot(h, "settings-dark");
+                page(h, 40);
+            }
         }
         SendDlgItemMessageW(h, 35, CB_SETCURSEL, original.theme as usize, 0);
         repaint_theme(h, original.theme);
         assert_eq!(read(h).unwrap(), original);
+        SendMessageW(h, WM_COMMAND, 167, 0);
+        assert_eq!(read(h).unwrap().theme, 7);
+        SendMessageW(h, WM_COMMAND, 174, 0);
+        assert_eq!(read(h).unwrap(), original);
+        SetDlgItemTextW(h, 66, w!("剪贴板"));
+        assert_eq!(text(h, 61), text(h, 47));
+        SetDlgItemTextW(h, 66, w!(""));
+        SetDlgItemTextW(h, 209, w!("101"));
+        assert!(read(h).is_err());
+        SetDlgItemTextW(h, 209, w!("30"));
         SetDlgItemTextW(h, 91, w!("site"));
         SetDlgItemTextW(h, 92, w!("https://example.org"));
         ALIAS.edit(h, 3).unwrap();
@@ -1389,7 +1881,26 @@ fn preferences_roundtrip() {
         assert_eq!(text(h, 111), "docs");
         WEB.edit(h, 4).unwrap();
         assert_eq!(read(h).unwrap().templates, original.templates);
-        let summary = text(h, 60);
+        assert!(GetDlgItem(h, 60).is_null());
+        page(h, 43);
+        let list = GetDlgItem(h, 110);
+        for i in 0..19 {
+            let s = wide(&format!("docs{i} https://example.org/{i}?q={{q}}"));
+            SendMessageW(list, LB_ADDSTRING, 0, s.as_ptr() as _);
+        }
+        crate::ui::desktop_test::snapshot(h, "settings-scroll");
+        SendMessageW(list, WM_MOUSEWHEEL, (-120i16 as u16 as usize) << 16, 0);
+        assert!(SendMessageW(list, LB_GETTOPINDEX, 0, 0) > 0);
+        let mut area = std::mem::zeroed();
+        GetClientRect(list, &mut area);
+        let mouse = |y: i32| ((y as isize) << 16) + (area.right + 6) as isize;
+        SendMessageW(list, LB_SETTOPINDEX, 0, 0);
+        SendMessageW(list, WM_LBUTTONDOWN, 1, mouse(8));
+        SendMessageW(list, WM_MOUSEMOVE, 1, mouse(area.bottom));
+        SendMessageW(list, WM_LBUTTONUP, 0, mouse(area.bottom));
+        assert!(SendMessageW(list, LB_GETTOPINDEX, 0, 0) > 10);
+        assert_eq!(GetCapture(), null_mut());
+        WEB.list(h);
         page(h, 46);
         SetDlgItemTextW(h, 131, wide("echo").as_ptr());
         SetDlgItemTextW(h, 132, wide(r"C:\test path\echo.exe").as_ptr());
@@ -1403,7 +1914,7 @@ fn preferences_roundtrip() {
         SendDlgItemMessageW(h, 130, LB_SETCURSEL, 0, 0);
         PLUGIN.edit(h, 4).unwrap();
         assert!(read(h).unwrap().plugins.is_empty());
-        for i in [46, 41, 43, 45, 44, 40, 42] {
+        for i in [47, 48, 46, 41, 43, 45, 44, 40, 42] {
             SendMessageW(h, WM_COMMAND, i, 0);
             crate::ui::desktop_test::snapshot(h, &format!("settings-{i}"));
             for (j, ids) in PAGES.iter().enumerate() {
@@ -1440,7 +1951,6 @@ fn preferences_roundtrip() {
         populate(h, &original);
         // EM_REPLACESEL sends EN_CHANGE like user input in a multiline edit.
         SendDlgItemMessageW(h, 31, 0xc2, 1, w!("C:\\Tools\r\nD:\\软件") as _);
-        assert_ne!(text(h, 60), summary);
         assert_eq!(read(h).unwrap().index.folders.len(), 2);
         SetDlgItemTextW(h, 32, w!("9"));
         assert!(read(h).is_err());

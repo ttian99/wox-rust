@@ -12,6 +12,8 @@ use windows_sys::{
 pub const READY: u32 = WM_APP + 2;
 #[derive(Default)]
 struct Panel {
+    indexed_at: Option<std::time::Instant>,
+    everything: Option<bool>,
     work: Option<(i32, i32, usize)>,
     pointer: Option<isize>,
     wheel_delta: i32,
@@ -175,7 +177,7 @@ impl Panel {
             if !self.cfg.links {
                 vec![(
                     "链接已关闭 / Links disabled".into(),
-                    "F1".into(),
+                    "设置 → 搜索来源 / Settings → Sources".into(),
                     Action::Ignore,
                 )]
             } else if self.external.is_empty() {
@@ -355,6 +357,7 @@ impl Panel {
             return;
         }
         self.pending = false;
+        self.everything = Some(result.is_ok());
         self.offline = result.is_err();
         self.files = result.unwrap_or_default();
         self.search()
@@ -380,7 +383,7 @@ impl Panel {
 pub fn clip_update(h: HWND) {
     if PANEL.with_borrow(|p| p.cfg.clips) {
         if let Some(text) = crate::clips::current(h) {
-            PANEL.with_borrow_mut(|p| p.clips.push(text));
+            PANEL.with_borrow_mut(|p| p.clips.push_with_limit(text, p.cfg.clip_limit));
         }
     }
 }
@@ -455,7 +458,8 @@ fn compact_screen() {
 }
 pub unsafe fn height(d: i32) -> i32 {
     PANEL.with_borrow(|p| {
-        ((p.divider() + FOOTER) * d / 96).min(p.work.map_or(i32::MAX, |w| w.1 - w.0))
+        ((p.divider() + if p.cfg.footer { FOOTER } else { 0 }) * d / 96)
+            .min(p.work.map_or(i32::MAX, |w| w.1 - w.0))
     })
 }
 unsafe fn refresh(h: HWND) {
@@ -575,6 +579,9 @@ pub unsafe fn ready(h: HWND) {
                 Event::Files(seq, result) => p.accept(seq, result),
                 Event::Icon(id, size, i) => p.worker.as_mut().unwrap().insert(id, size, i),
                 Event::Done(ok) => {
+                    if ok {
+                        p.indexed_at = Some(std::time::Instant::now());
+                    }
                     p.busy = false;
                     if !ok {
                         p.error = "索引更新失败 · F5 重试".into()
@@ -719,7 +726,18 @@ fn highlight_runs() {
     );
     assert_eq!(marked_runs(text, &[0, 1], 2).next(), Some(0..1));
 }
-unsafe fn line(dc: HDC, mut rect: RECT, size: i32, color: u32, s: &str, marks: &[usize]) {
+unsafe fn line(dc: HDC, rect: RECT, size: i32, color: u32, s: &str, marks: &[usize]) {
+    draw_text(dc, rect, size, color, s, marks, crate::ui::colors().accent)
+}
+unsafe fn draw_text(
+    dc: HDC,
+    mut rect: RECT,
+    size: i32,
+    color: u32,
+    s: &str,
+    marks: &[usize],
+    accent: u32,
+) {
     let width = rect.right - rect.left;
     if s.is_empty() || width <= 0 || rect.top >= rect.bottom {
         return;
@@ -766,7 +784,7 @@ unsafe fn line(dc: HDC, mut rect: RECT, size: i32, color: u32, s: &str, marks: &
         std::ptr::null(),
     );
     if !marks.is_empty() {
-        SetTextColor(dc, crate::ui::colors().accent);
+        SetTextColor(dc, accent);
         for run in marked_runs(s, marks, end) {
             let left = rect.left + advances[run.start];
             ExtTextOutW(
@@ -828,11 +846,11 @@ fn symbol(action: Option<&Action>, q: &str, file: bool) -> u16 {
 pub fn edit_size() -> i32 {
     PANEL.with_borrow(|p| p.cfg.font)
 }
-unsafe fn glyph(dc: HDC, r: RECT, ch: u16, size: i32) {
+unsafe fn glyph(dc: HDC, r: RECT, ch: u16, size: i32, accent: u32) {
     let old = SelectObject(dc, draw_font(size, true));
     let mut extent = zeroed();
     GetTextExtentPoint32W(dc, &ch, 1, &mut extent);
-    SetTextColor(dc, crate::ui::colors().accent);
+    SetTextColor(dc, accent);
     ExtTextOutW(
         dc,
         (r.left + r.right - extent.cx) / 2,
@@ -874,7 +892,11 @@ pub unsafe fn paint_placeholder(edit: HWND, dc: HDC) {
             dc,
             rect,
             16 * dpi / 96,
-            crate::ui::colors().muted,
+            if crate::ui::colors().input != crate::ui::colors().bg {
+                crate::ui::colors().query
+            } else {
+                crate::ui::colors().muted
+            },
             &hint,
             &[],
         );
@@ -895,6 +917,19 @@ pub unsafe fn paint(h: HWND, dc: HDC) {
             right: rc.right - scale(14),
         };
         let colors = crate::ui::colors();
+        if colors.input != colors.bg {
+            SetDCBrushColor(dc, colors.input);
+            FillRect(
+                dc,
+                &RECT {
+                    left: scale(10),
+                    top: scale(3),
+                    right: rc.right - scale(10),
+                    bottom: scale(52),
+                },
+                GetStockObject(DC_BRUSH),
+            );
+        }
         let footer = p.divider();
         SetDCBrushColor(dc, colors.edge);
         for pos in [54, footer]
@@ -912,56 +947,58 @@ pub unsafe fn paint(h: HWND, dc: HDC) {
                 GetStockObject(DC_BRUSH),
             );
         }
-        let hint = if p.entering_args() {
-            "Enter  运行 / Run      Esc  取消 / Cancel"
-        } else if p.overlay.is_none() && p.query.raw.trim() == ":" {
-            if p.cfg.english {
-                "↑ ↓  Select      Enter  Continue      Esc  Hide"
+        if p.cfg.footer {
+            let hint = if p.entering_args() {
+                "Enter  运行 / Run      Esc  取消 / Cancel"
+            } else if p.overlay.is_none() && p.query.raw.trim() == ":" {
+                if p.cfg.english {
+                    "↑ ↓  Select      Enter  Continue      Esc  Hide"
+                } else {
+                    "↑ ↓  选择      Enter  进入      Esc  隐藏"
+                }
+            } else if p.overlay.is_some() {
+                "Esc  返回 / Back    ·    Enter  确认 / Select"
+            } else if !p.hits.is_empty()
+                && matches!(
+                    p.action(p.selected),
+                    Some(Action::Open(_) | Action::Cmd(..))
+                )
+            {
+                if p.cfg.english {
+                    "Enter  Open      Ctrl+O  Actions"
+                } else {
+                    "Enter  打开      Ctrl+O  更多操作"
+                }
+            } else if p.cfg.english {
+                ":  Commands      Ctrl+H  History"
             } else {
-                "↑ ↓  选择      Enter  进入      Esc  隐藏"
-            }
-        } else if p.overlay.is_some() {
-            "Esc  返回 / Back    ·    Enter  确认 / Select"
-        } else if !p.hits.is_empty()
-            && matches!(
-                p.action(p.selected),
-                Some(Action::Open(_) | Action::Cmd(..))
-            )
-        {
-            if p.cfg.english {
-                "Enter  Open      Ctrl+O  Actions      F1  Settings"
-            } else {
-                "Enter  打开      Ctrl+O  更多操作      F1  设置"
-            }
-        } else if p.cfg.english {
-            "F1  Settings      :  Commands      Ctrl+H  History"
-        } else {
-            "F1  设置      :  快捷入口      Ctrl+H  历史"
-        };
-        line(
-            dc,
-            RECT {
-                right: rc.right - scale(if p.hits.len() > 1 { 96 } else { 20 }),
-                ..box_at(22, footer + 1, footer + FOOTER)
-            },
-            scale(11),
-            colors.muted,
-            hint,
-            &[],
-        );
-        if p.hits.len() > 1 && p.error.is_empty() {
-            let count = format!("{} / {}", p.selected + 1, p.hits.len());
+                ":  快捷入口      Ctrl+H  历史"
+            };
             line(
                 dc,
                 RECT {
-                    left: rc.right - scale(82),
-                    ..box_at(0, footer + 1, footer + FOOTER)
+                    right: rc.right - scale(if p.hits.len() > 1 { 96 } else { 20 }),
+                    ..box_at(22, footer + 1, footer + FOOTER)
                 },
                 scale(11),
                 colors.muted,
-                &count,
+                hint,
                 &[],
             );
+            if p.hits.len() > 1 && p.error.is_empty() {
+                let count = format!("{} / {}", p.selected + 1, p.hits.len());
+                line(
+                    dc,
+                    RECT {
+                        left: rc.right - scale(82),
+                        ..box_at(0, footer + 1, footer + FOOTER)
+                    },
+                    scale(11),
+                    colors.muted,
+                    &count,
+                    &[],
+                );
+            }
         }
         if footer == 54 {
             return;
@@ -992,6 +1029,12 @@ pub unsafe fn paint(h: HWND, dc: HDC) {
         }
         for (i, hit) in p.hits.iter().enumerate().skip(p.top).take(p.rows()) {
             let y = 60 + 50 * (i - p.top) as i32;
+            let selected = i == p.selected;
+            let accent = if selected {
+                colors.highlight
+            } else {
+                colors.accent
+            };
             if i == p.selected {
                 pill(
                     dc,
@@ -1013,7 +1056,7 @@ pub unsafe fn paint(h: HWND, dc: HDC) {
                         bottom: scale(y + 37),
                     },
                     scale(4),
-                    colors.accent,
+                    accent,
                 );
             }
             let app = &p.rows_data[hit.index];
@@ -1053,6 +1096,7 @@ pub unsafe fn paint(h: HWND, dc: HDC) {
                     },
                     symbol(action, &p.query.raw, app.source == Source::File),
                     scale(22),
+                    accent,
                 );
             }
             let text_right = if i < 9 {
@@ -1087,16 +1131,17 @@ pub unsafe fn paint(h: HWND, dc: HDC) {
             } else {
                 rc.right - scale(20)
             };
-            line(
+            draw_text(
                 dc,
                 RECT {
                     right: text_right,
                     ..box_at(64, y + 1, y + 27)
                 },
                 scale(p.cfg.font),
-                crate::ui::colors().text,
+                if selected { colors.active } else { colors.text },
                 &app.name,
                 &hit.marks,
+                accent,
             );
             line(
                 dc,
@@ -1105,7 +1150,11 @@ pub unsafe fn paint(h: HWND, dc: HDC) {
                     ..box_at(64, y + 25, y + 48)
                 },
                 scale((p.cfg.font - 5).clamp(12, 13)),
-                colors.subtitle,
+                if selected && colors.active != colors.text {
+                    colors.active
+                } else {
+                    colors.subtitle
+                },
                 &app.id,
                 &[],
             );
@@ -1263,7 +1312,7 @@ unsafe fn execute(h: HWND, a: Option<Action>) {
             }
         }
         Some(Action::ClipEdit(text, remove)) => {
-            let ok = PANEL.with_borrow_mut(|p| p.clips.edit(&text, remove));
+            let ok = PANEL.with_borrow_mut(|p| p.clips.edit(&text, remove, p.cfg.clip_limit));
             if !back(h) {
                 PANEL.with_borrow_mut(|p| p.search())
             }
@@ -1542,10 +1591,6 @@ pub unsafe fn key(h: HWND, key: u16, alt: bool) -> bool {
             p.search()
         });
         refresh(h);
-        return true;
-    }
-    if !alt && key == VK_F1 {
-        PostMessageW(h, WM_APP + 3, 0, 0);
         return true;
     }
     if !alt && key == VK_H && GetKeyState(VK_CONTROL as i32) < 0 {
@@ -2281,6 +2326,59 @@ pub fn appearance<T>(get: impl FnOnce(&crate::config::Config) -> T) -> T {
 pub fn config() -> (crate::config::Config, bool) {
     PANEL.with_borrow(|p| (p.cfg.clone(), !p.records.disabled))
 }
+pub fn source_status(en: bool) -> String {
+    PANEL.with_borrow(|p| {
+        let state = match (p.everything, en) {
+            (Some(true), true) => "Online",
+            (Some(true), false) => "已连接",
+            (Some(false), true) => "Offline",
+            (Some(false), false) => "不可用",
+            (None, true) => "Not queried",
+            (None, false) => "尚未查询",
+        };
+        let age = if p.busy {
+            if en { "Indexing…" } else { "索引中…" }.to_owned()
+        } else if let Some(t) = p.indexed_at {
+            let m = t.elapsed().as_secs() / 60;
+            if en {
+                format!("Updated {m} min ago")
+            } else {
+                format!("{m} 分钟前更新")
+            }
+        } else {
+            if en {
+                "No update yet"
+            } else {
+                "尚未完成更新"
+            }
+            .to_owned()
+        };
+        format!(
+            "{} {}   ·   {age}   ·   Everything  {state}",
+            p.idx.apps.len(),
+            if en { "apps" } else { "个程序" }
+        )
+    })
+}
+pub fn rebuild_index() {
+    PANEL.with_borrow_mut(|p| {
+        if !p.busy {
+            if let Some(worker) = &p.worker {
+                p.busy = true;
+                worker.rebuild()
+            }
+        }
+    })
+}
+pub fn clear_history(clipboard: bool) {
+    PANEL.with_borrow_mut(|p| {
+        if clipboard {
+            p.clips = Default::default()
+        } else {
+            p.records.clear()
+        }
+    });
+}
 pub unsafe fn apply(h: HWND, c: crate::config::Config, logging: bool) {
     PANEL.with_borrow_mut(|p| {
         if p.cfg.index != c.index {
@@ -2292,6 +2390,7 @@ pub unsafe fn apply(h: HWND, c: crate::config::Config, logging: bool) {
         if p.cfg.clips && !c.clips {
             p.clips.listen(h, false);
         }
+        p.clips.trim(c.clip_limit);
         p.cfg = c;
         p.overlay = None;
         if logging == p.records.disabled {

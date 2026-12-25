@@ -173,13 +173,15 @@ pub(crate) unsafe fn snapshot(h: HWND, name: &str) {
         (PRF_NONCLIENT | PRF_CLIENT | PRF_CHILDREN | PRF_ERASEBKGND) as _,
     );
     GdiFlush();
-    if matches!(name, "commands" | "commands-light") {
-        let theme = if name == "commands" { DARK } else { LIGHT };
+    if matches!(name, "commands" | "commands-light") || name.starts_with("wox-theme-") {
+        let theme = colors();
         let d = GetDpiForWindow(h) as i32;
         // Sample solid areas away from text and the input control.
-        assert_eq!(GetPixel(dc, 3 * d / 96, 44 * d / 96), theme.bg);
+        if !theme.blur {
+            assert_eq!(GetPixel(dc, 3 * d / 96, 44 * d / 96), theme.bg);
+        }
         assert_eq!(GetPixel(dc, w / 2, 80 * d / 96), theme.selection);
-        assert_eq!(GetPixel(dc, 11 * d / 96, 84 * d / 96), theme.accent);
+        assert_eq!(GetPixel(dc, 11 * d / 96, 84 * d / 96), theme.highlight);
     }
     let data = std::slice::from_raw_parts(bits.cast::<u8>(), (w * height * 4) as usize);
     assert!(data.chunks_exact(4).any(|p| p[..3] != data[..3]));
@@ -230,6 +232,10 @@ fn launcher_render() {
         snapshot(h, "commands");
         COLORS.set(LIGHT);
         snapshot(h, "commands-light");
+        for (i, name) in crate::themes::NAMES.iter().enumerate() {
+            COLORS.set(palette(crate::themes::FIRST + i as u8));
+            snapshot(h, &format!("wox-theme-{name}"));
+        }
         COLORS.set(DARK);
         let expected = bench::status();
         assert_eq!(

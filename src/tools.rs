@@ -293,7 +293,7 @@ pub fn directories(cfg: &crate::config::Config, term: &str) -> Vec<Row> {
     }
     if rows.is_empty() {
         rows.push((
-            "F1 · 快捷命令 → 选择目录 / Add folder alias".into(),
+            "设置 → 快捷命令 → 选择目录 / Add folder alias".into(),
             "cd @work".into(),
             Action::Ignore,
         ))
@@ -343,7 +343,7 @@ pub fn route(raw: &str, cfg: &crate::config::Config) -> Vec<Row> {
         if !cfg.calculator {
             return vec![(
                 "计算器已关闭 / Calculator disabled".into(),
-                "F1".into(),
+                "设置 → 搜索来源 / Settings → Sources".into(),
                 Action::Ignore,
             )];
         }
@@ -440,7 +440,7 @@ pub fn route(raw: &str, cfg: &crate::config::Config) -> Vec<Row> {
         }
         if rows.is_empty() {
             rows.push((
-                "F1 · 快捷命令 / Aliases".into(),
+                "设置 → 快捷命令 / Settings → Aliases".into(),
                 "@alias".into(),
                 Action::Ignore,
             ))

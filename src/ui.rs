@@ -21,6 +21,11 @@ const TRAY: u32 = WM_APP + 1;
 const EDIT: i32 = 100;
 #[derive(Clone, Copy)]
 pub struct Colors {
+    pub input: u32,
+    pub query: u32,
+    pub active: u32,
+    pub highlight: u32,
+    pub blur: bool,
     pub bg: u32,
     pub side: u32,
     pub edge: u32,
@@ -31,6 +36,11 @@ pub struct Colors {
     pub accent: u32,
 }
 pub const DARK: Colors = Colors {
+    input: 0x281f19,
+    query: 0xfffaf8,
+    active: 0xfffaf8,
+    highlight: 0xffd193,
+    blur: false,
     bg: 0x281f19,
     side: 0x332922,
     edge: 0x524337,
@@ -40,7 +50,12 @@ pub const DARK: Colors = Colors {
     selection: 0x60432a,
     accent: 0xffd193,
 };
-const LIGHT: Colors = Colors {
+pub const LIGHT: Colors = Colors {
+    input: 0xfffefd,
+    query: 0x30241a,
+    active: 0x30241a,
+    highlight: 0xb55108,
+    blur: false,
     bg: 0xfffefd,
     side: 0xfbf6f1,
     edge: 0xe9e0d7,
@@ -56,6 +71,9 @@ pub fn colors() -> Colors {
 }
 pub fn palette(mode: u8) -> Colors {
     use winreg::{RegKey, enums::*};
+    if let Some(c) = crate::themes::palette(mode) {
+        return c;
+    }
 
     let light = mode == 1
         || (mode == 0
@@ -68,7 +86,7 @@ pub fn palette(mode: u8) -> Colors {
 }
 pub unsafe fn frame(h: HWND, c: Colors) {
     use windows_sys::Win32::Graphics::Dwm::*;
-    let dark = (c.bg == DARK.bg) as u32;
+    let dark = crate::themes::dark(c.bg) as u32;
     for (attr, value) in [
         (DWMWA_USE_IMMERSIVE_DARK_MODE, dark),
         (DWMWA_BORDER_COLOR, c.edge),
@@ -77,7 +95,32 @@ pub unsafe fn frame(h: HWND, c: Colors) {
     }
 }
 unsafe fn update_theme(h: HWND) {
-    let c = palette(crate::panel::appearance(|cfg| cfg.theme));
+    use windows_sys::Win32::Graphics::Dwm::*;
+    let mut c = palette(crate::panel::appearance(|cfg| cfg.theme));
+    // Layered windows use the user's whole-window opacity instead of a backdrop.
+    let blur = c.blur && crate::panel::appearance(|cfg| cfg.opacity == 100);
+    let backdrop = if blur {
+        DWMSBT_TRANSIENTWINDOW
+    } else {
+        DWMSBT_NONE
+    };
+    let applied = DwmSetWindowAttribute(
+        h,
+        DWMWA_SYSTEMBACKDROP_TYPE as _,
+        (&backdrop as *const i32).cast(),
+        4,
+    );
+    c.blur = blur && applied >= 0;
+    let margin = if c.blur { -1 } else { 1 };
+    let margins = windows_sys::Win32::UI::Controls::MARGINS {
+        cxLeftWidth: margin,
+        cxRightWidth: margin,
+        cyTopHeight: margin,
+        cyBottomHeight: margin,
+    };
+    if DwmExtendFrameIntoClientArea(h, &margins) < 0 {
+        c.blur = false;
+    }
     COLORS.set(c);
     frame(h, c);
 }
@@ -107,9 +150,6 @@ fn contrast() {
     }
 }
 unsafe fn show(h: HWND) {
-    update_theme(h);
-    InvalidateRect(h, null(), 1);
-    InvalidateRect(GetDlgItem(h, EDIT), null(), 1);
     let opacity = crate::panel::appearance(|cfg| cfg.opacity);
     let style = GetWindowLongW(h, GWL_EXSTYLE) as u32;
     if opacity < 100 {
@@ -118,6 +158,9 @@ unsafe fn show(h: HWND) {
     } else if style & WS_EX_LAYERED != 0 {
         SetWindowLongW(h, GWL_EXSTYLE, (style & !WS_EX_LAYERED) as _);
     }
+    update_theme(h);
+    InvalidateRect(h, null(), 1);
+    InvalidateRect(GetDlgItem(h, EDIT), null(), 1);
     let mut p = zeroed();
     GetCursorPos(&mut p);
     position(
@@ -150,6 +193,7 @@ fn layout(r: RECT, dpi: i32, height: i32, logical_width: i32) -> (i32, i32, i32)
         width,
     )
 }
+thread_local! {static DRAG_POSITION:std::cell::Cell<Option<(i32,i32)>>=const{std::cell::Cell::new(None)};}
 unsafe fn position(h: HWND, monitor: HMONITOR, flags: u32) {
     let mut info: MONITORINFO = zeroed();
     info.cbSize = size_of::<MONITORINFO>() as _;
@@ -167,6 +211,16 @@ unsafe fn position(h: HWND, monitor: HMONITOR, flags: u32) {
         height,
         crate::panel::appearance(|cfg| cfg.width),
     );
+    let (left, top) = match crate::panel::appearance(|cfg| cfg.placement) {
+        1 => (left, r.top + (r.bottom - r.top - height).max(0) / 2),
+        2 => DRAG_POSITION.get().map_or((left, top), |(dx, dy)| {
+            (
+                (r.left + dx).clamp(r.left, r.right - width),
+                (r.top + dy).clamp(r.top, r.bottom - height),
+            )
+        }),
+        _ => (left, top),
+    };
     SetWindowPos(h, HWND_TOPMOST, left, top, width, height, flags);
 }
 pub unsafe fn app_icon(size: i32) -> HICON {
@@ -193,11 +247,7 @@ unsafe fn tray(h: HWND, action: u32) -> bool {
     data.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     data.uCallbackMessage = TRAY;
     data.hIcon = app_icon(GetSystemMetrics(SM_CXSMICON));
-    for (dst, c) in data
-        .szTip
-        .iter_mut()
-        .zip("Wox Rust · F1 Settings".encode_utf16())
-    {
+    for (dst, c) in data.szTip.iter_mut().zip("Wox Rust".encode_utf16()) {
         *dst = c;
     }
     Shell_NotifyIconW(action, &data) != 0
@@ -209,7 +259,18 @@ unsafe fn paint_buffered(h: HWND, target: HDC) {
         return;
     }
     let mem = CreateCompatibleDC(target);
-    let bitmap = CreateCompatibleBitmap(target, r.right, r.bottom);
+    let mut bits = null_mut();
+    let bitmap = if colors().blur {
+        let mut info: BITMAPINFO = zeroed();
+        info.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as _;
+        info.bmiHeader.biWidth = r.right;
+        info.bmiHeader.biHeight = -r.bottom;
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        CreateDIBSection(target, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0)
+    } else {
+        CreateCompatibleBitmap(target, r.right, r.bottom)
+    };
     let prev = if mem.is_null() || bitmap.is_null() {
         null_mut()
     } else {
@@ -221,10 +282,32 @@ unsafe fn paint_buffered(h: HWND, target: HDC) {
     crate::panel::paint(h, dc);
     // Keep the outline visible even where the system shadow fades out.
     let c = colors();
-    let outline = if c.bg == LIGHT.bg { 0xc6af98 } else { 0x806951 };
+    let outline = if crate::themes::dark(c.bg) {
+        0x806951
+    } else {
+        0xc6af98
+    };
     SetDCBrushColor(dc, outline);
     FrameRect(dc, &r, GetStockObject(DC_BRUSH));
     if !prev.is_null() {
+        if !bits.is_null() {
+            // GDI leaves alpha undefined. Only the flat background reveals the backdrop.
+            GdiFlush();
+            let bg = crate::themes::rgb(c.bg);
+            let channel = |shift: u32| (((bg >> shift) & 255) * 4 / 5) << shift;
+            let tint = 0xcc000000 | channel(16) | channel(8) | channel(0);
+            let pixels = std::slice::from_raw_parts_mut(
+                bits.cast::<u32>(),
+                r.right as usize * r.bottom as usize,
+            );
+            for pixel in pixels {
+                *pixel = if *pixel & 0xffffff == bg {
+                    tint
+                } else {
+                    *pixel | 0xff000000
+                };
+            }
+        }
         BitBlt(target, 0, 0, r.right, r.bottom, mem, 0, 0, SRCCOPY);
         SelectObject(mem, prev);
     }
@@ -277,7 +360,22 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
                 show(h)
             }
         }
-        WM_ACTIVATE if a & 0xffff == 0 => {
+        WM_EXITSIZEMOVE => {
+            let mut info: MONITORINFO = zeroed();
+            info.cbSize = size_of::<MONITORINFO>() as _;
+            let mut r = zeroed();
+            if GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut info) != 0
+                && GetWindowRect(h, &mut r) != 0
+            {
+                DRAG_POSITION.set(Some((r.left - info.rcWork.left, r.top - info.rcWork.top)));
+                crate::panel::work_area(
+                    info.rcWork.top,
+                    info.rcWork.bottom,
+                    GetDpiForWindow(h) as i32,
+                );
+            }
+        }
+        WM_ACTIVATE if a & 0xffff == 0 && crate::panel::appearance(|cfg| cfg.hide_on_blur) => {
             ShowWindow(h, SW_HIDE);
         }
         WM_DPICHANGED => {
@@ -340,7 +438,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
         WM_PRINTCLIENT => {
             paint_buffered(h, a as _);
         }
-        WM_SETTINGCHANGE | WM_THEMECHANGED | WM_DISPLAYCHANGE => {
+        WM_SETTINGCHANGE | WM_THEMECHANGED | WM_DISPLAYCHANGE | WM_DWMCOLORIZATIONCOLORCHANGED => {
             if IsWindowVisible(h) != 0 {
                 position(
                     h,
@@ -354,9 +452,9 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
         }
         WM_ERASEBKGND => return 1,
         WM_CTLCOLOREDIT => {
-            SetTextColor(a as _, colors().text);
-            SetBkColor(a as _, colors().bg);
-            SetDCBrushColor(a as _, colors().bg);
+            SetTextColor(a as _, colors().query);
+            SetBkColor(a as _, colors().input);
+            SetDCBrushColor(a as _, colors().input);
             return GetStockObject(DC_BRUSH) as _;
         }
         WM_PAINT => {
@@ -573,7 +671,9 @@ pub fn run() {
                 MB_OK,
             );
         }
-        show(h);
+        if crate::panel::appearance(|cfg| cfg.show_on_start) {
+            show(h);
+        }
         let mut msg: MSG = zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
             if crate::settings::dialog(&msg) {

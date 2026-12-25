@@ -10,6 +10,7 @@ mod providers;
 mod storage;
 mod switcher;
 mod text_tools;
+mod themes;
 mod ui;
 mod units;
 fn main() {

@@ -69,7 +69,7 @@ pub fn rows(raw: &str, term: &str) -> Vec<Row> {
     if rows.is_empty() {
         rows.push((
             "无启用的匹配插件 / No active plugins".into(),
-            "F1 → 插件 / Plugins".into(),
+            "设置 → 插件 / Settings → Plugins".into(),
             Action::Ignore,
         ))
     }

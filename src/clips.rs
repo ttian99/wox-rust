@@ -20,7 +20,15 @@ impl History {
             true
         }
     }
+    #[cfg(test)]
     pub fn push(&mut self, s: String) {
+        self.push_with_limit(s, 30);
+    }
+    pub fn trim(&mut self, limit: usize) {
+        self.0.truncate(limit);
+        self.1 = self.1.min(self.0.len());
+    }
+    pub fn push_with_limit(&mut self, s: String, limit: usize) {
         if s.trim().is_empty() || s.encode_utf16().count() > 4096 {
             return;
         }
@@ -29,17 +37,17 @@ impl History {
         }
         self.0.retain(|x| *x != s);
         self.0.insert(self.1, s);
-        self.0.truncate(30);
+        self.trim(limit);
     }
     pub fn starred(&self, s: &str) -> bool {
         self.0[..self.1].iter().any(|x| x == s)
     }
-    pub fn edit(&mut self, text: &str, remove: bool) -> bool {
+    pub fn edit(&mut self, text: &str, remove: bool, limit: usize) -> bool {
         let Some(i) = self.0.iter().position(|s| s == text) else {
             return false;
         };
         let was = i < self.1;
-        if !remove && !was && self.1 >= 29 {
+        if !remove && !was && self.1 >= limit.saturating_sub(1) {
             return false;
         }
         let value = self.0.remove(i);
@@ -84,7 +92,7 @@ impl History {
                     "剪贴板历史已关闭 / Disabled"
                 }
                 .into(),
-                "F1 · 常规 / General".into(),
+                "设置 → 隐私与历史 / Settings → Privacy".into(),
                 Action::Ignore,
             )];
         }
@@ -140,13 +148,20 @@ fn clips() {
     assert_eq!(c.0[0], "Text 33");
     assert_eq!(c.rows("text 3", true).len(), 5);
     assert!(matches!(c.rows("", false)[0].2, Action::Ignore));
-    assert!(c.edit("Text 33", false));
+    assert!(c.edit("Text 33", false, 30));
     for i in 0..40 {
         c.push(i.to_string())
     }
     assert!(c.starred("Text 33"));
     assert!(matches!(c.rows("*", true)[0].2, Action::Text(_)));
-    assert!(c.edit("Text 33", true));
+    assert!(c.edit("Text 33", true, 30));
     assert!(!c.starred("Text 33"));
     assert_eq!(c.0.len(), 29);
+    c.trim(2);
+    assert_eq!(c.0.len(), 2);
+    c.push_with_limit("first".into(), 2);
+    assert!(c.edit("first", false, 2));
+    c.push_with_limit("second".into(), 2);
+    assert!(!c.edit("second", false, 2));
+    assert_eq!(c.0.len(), 2);
 }

@@ -10,6 +10,11 @@ pub struct Config {
     pub opacity: u8,
     pub english: bool,
     pub startup: bool,
+    pub show_on_start: bool,
+    pub hide_on_blur: bool,
+    pub footer: bool,
+    pub placement: u8,
+    pub clip_limit: usize,
     pub rows: usize,
     pub pinyin: bool,
     pub mode: u8,
@@ -36,6 +41,11 @@ impl Default for Config {
             opacity: 100,
             english: false,
             startup: false,
+            show_on_start: true,
+            hide_on_blur: true,
+            footer: true,
+            placement: 0,
+            clip_limit: 30,
             rows: 6,
             pinyin: false,
             mode: 0,
@@ -118,6 +128,11 @@ pub fn hotkey(key: &str) -> Option<(u32, u32)> {
 }
 impl Config {
     pub fn validate(&self) -> Result<(), String> {
+        if self.placement > 2 || !(1..=100).contains(&self.clip_limit) {
+            return Err(
+                "请检查窗口位置或剪贴板容量（1–100） / Invalid position or clipboard limit".into(),
+            );
+        }
         if !(480..=1200).contains(&self.width)
             || !(14..=19).contains(&self.font)
             || !(70..=100).contains(&self.opacity)
@@ -126,7 +141,7 @@ impl Config {
         }
         crate::plugins::parse(&self.plugins)?;
         crate::tools::aliases(&self.aliases)?;
-        if self.theme > 2 {
+        if self.theme as usize >= crate::themes::FIRST as usize + crate::themes::NAMES.len() {
             return Err("无效主题 / Invalid theme".into());
         }
         if self.index.depth > 8
@@ -351,8 +366,15 @@ pub fn preview(base: &Config, dir: &Path, web: bool) -> Result<(Config, String),
             Some("Empty") => 2,
             _ => next.mode,
         };
+        let name = old.theme.as_deref().unwrap_or_default();
+        let matched = crate::themes::NAMES
+            .iter()
+            .position(|n| n.eq_ignore_ascii_case(name));
+        if let Some(i) = matched {
+            next.theme = crate::themes::FIRST + i as u8;
+        }
         report = format!(
-            "行数 / Rows  {} → {}\n拼音 / Pinyin  {} → {}\nEnglish  {} → {}\n查询模式 / Query mode  {} → {}\n主题 / Theme  {} → Dark",
+            "行数 / Rows  {} → {}\n拼音 / Pinyin  {} → {}\nEnglish  {} → {}\n查询模式 / Query mode  {} → {}\n主题 / Theme  {} → {}",
             base.rows,
             next.rows,
             base.pinyin,
@@ -361,18 +383,29 @@ pub fn preview(base: &Config, dir: &Path, web: bool) -> Result<(Config, String),
             next.english,
             base.mode,
             next.mode,
-            old.theme.unwrap_or_default()
+            name,
+            matched.map_or("保持原样 / Unchanged", |i| crate::themes::NAMES[i])
         );
     }
     next.validate()?;
     Ok((next, report))
 }
 #[test]
+fn legacy_settings_defaults() {
+    let cfg: Config = serde_json::from_str(r#"{"version":1,"rows":5,"theme":1}"#).unwrap();
+    assert!(cfg.show_on_start && cfg.hide_on_blur && cfg.footer);
+    assert_eq!(
+        (cfg.rows, cfg.theme, cfg.placement, cfg.clip_limit),
+        (5, 1, 0, 30)
+    );
+    cfg.validate().unwrap();
+}
+#[test]
 fn legacy_selection() {
     let root = std::env::temp_dir().join(format!("wox-import-test-{}", std::process::id()));
     let dir = root.join("Plugins/Wox.Plugin.WebSearch");
     fs::create_dir_all(&dir).unwrap();
-    fs::write(root.join("Settings.json"),r#"{"MaxResultsToShow":8,"Language":"en","ShouldUsePinyin":true,"Hotkey":"Alt+Space","StartWoxOnSystemStartup":true}"#).unwrap();
+    fs::write(root.join("Settings.json"),r#"{"Theme":"Metro Server","MaxResultsToShow":8,"Language":"en","ShouldUsePinyin":true,"Hotkey":"Alt+Space","StartWoxOnSystemStartup":true}"#).unwrap();
     let mut rows:Vec<_>=(0..21).map(|i|serde_json::json!({"ActionKeyword":format!("k{i}"),"Enabled":true,"Url":"https://example.org/?q={q}"})).collect();
     rows[0]["ActionKeyword"] = "g".into();
     rows[1]["Enabled"] = false.into();
@@ -385,6 +418,7 @@ fn legacy_selection() {
     let base = Config::default();
     let (basic, _) = preview(&base, &root, false).unwrap();
     assert_eq!(basic.rows, 8);
+    assert_eq!(basic.theme, crate::themes::FIRST + 6);
     assert!(basic.english && basic.pinyin && !basic.startup);
     assert_eq!(basic.hotkey, base.hotkey);
     assert_eq!(basic.templates, base.templates);
