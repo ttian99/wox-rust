@@ -224,7 +224,7 @@ fn fingerprint(data: &str) -> u64 {
     state.finish()
 }
 pub struct Worker {
-    pub plugins: SyncSender<(u64, String, String)>,
+    pub plugins: SyncSender<(u64, String, String, u64)>,
     pub files: mpsc::Sender<(u64, String)>,
     pub rx: Receiver<Event>,
     refresh: SyncSender<()>,
@@ -264,15 +264,21 @@ impl Worker {
         interval: std::time::Duration,
     ) -> Self {
         let (tx, rx) = mpsc::channel();
-        let (plugins, jobs) = mpsc::sync_channel::<(u64, String, String)>(0);
+        let log_dir = dir.clone();
+        let (plugins, jobs) = mpsc::sync_channel::<(u64, String, String, u64)>(0);
         let output = tx.clone();
         let notify = wake.clone();
         std::thread::spawn(move || {
-            for (seq, path, query) in jobs {
+            for (seq, path, query, epoch) in jobs {
+                let started = std::time::Instant::now();
                 crate::plugins::report(&path, "运行中 / Running");
                 let rows = guarded(|| {
-                    let result =
-                        crate::plugins::run(&path, &query, std::time::Duration::from_secs(3));
+                    let result = crate::plugins::invoke(
+                        &path,
+                        &query,
+                        std::time::Duration::from_secs(3),
+                        epoch,
+                    );
                     crate::plugins::report(
                         &path,
                         result.as_ref().err().copied().unwrap_or("成功 / OK"),
@@ -289,6 +295,10 @@ impl Worker {
                         crate::core::Action::Ignore,
                     )]
                 });
+                crate::plugins::log(&log_dir, &path, started.elapsed());
+                if epoch != crate::plugins::generation() {
+                    continue;
+                }
                 if output.send(Event::Rows(seq, rows)).is_err() {
                     break;
                 }

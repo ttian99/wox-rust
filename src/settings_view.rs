@@ -1130,8 +1130,8 @@ unsafe extern "system" fn field(
             FillRect(dc, &r, GetStockObject(DC_BRUSH));
             let (zh, en) = match GetDlgCtrlID(h) {
                 130 => (
-                    "暂无插件，点击下方「选择文件」添加插件",
-                    "No plugins yet. Choose File below to add one.",
+                    "暂无插件，点击下方「文件 / ZIP」添加插件",
+                    "No plugins yet. Choose File / ZIP below.",
                 ),
                 110 => (
                     "暂无网页模板，点击「新建」添加模板",

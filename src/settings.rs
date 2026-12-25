@@ -294,6 +294,20 @@ impl Editor {
             }
             5 | 7 => {
                 if let Some(path) = choose(h, op == 7)? {
+                    if self.raw == 129 && path.to_ascii_lowercase().ends_with(".zip") {
+                        let job = std::thread::Builder::new()
+                            .spawn(move || {
+                                crate::plugins::package::install(
+                                    std::path::Path::new(&path),
+                                    &crate::worker::home().join("plugins"),
+                                )
+                            })
+                            .map_err(|e| e.to_string())?;
+                        INSTALL.replace(Some(job));
+                        SetDlgItemTextW(h, 232, w!("正在安装 / Installing…"));
+                        EnableWindow(h, 0);
+                        return Ok(());
+                    }
                     if self.raw == 129 {
                         check(h, 137, false)
                     }
@@ -476,8 +490,40 @@ unsafe fn diagnostics(h: HWND, details: bool) {
         MessageBoxW(h, wide(&info).as_ptr(), w!("诊断 / Diagnostics"), MB_OK);
     }
 }
+type InstallJob = std::thread::JoinHandle<Result<(String, String), &'static str>>;
 thread_local! {
+    static INSTALL:std::cell::RefCell<Option<InstallJob>>=const{std::cell::RefCell::new(None)};
     static PLUGIN_VERSION:std::cell::RefCell<Option<(String,String)>>=const{std::cell::RefCell::new(None)};
+}
+unsafe fn poll_install(h: HWND) -> bool {
+    let Some(job) = INSTALL.take() else {
+        return false;
+    };
+    if !job.is_finished() {
+        INSTALL.replace(Some(job));
+        return true;
+    }
+    EnableWindow(h, 1);
+    match job.join().unwrap_or(Err("安装异常 / Install failed")) {
+        Ok((id, file)) => {
+            PLUGIN.reset(h);
+            let current = lines(&text(h, 129));
+            if let Some(index) = current.iter().position(|line| {
+                line.split_once(' ').is_some_and(|(key, _)| {
+                    key.trim_start_matches(['+', '-']).eq_ignore_ascii_case(&id)
+                })
+            }) {
+                SendDlgItemMessageW(h, 130, LB_SETCURSEL, index, 0);
+            }
+            SetDlgItemTextW(h, 131, wide(&id).as_ptr());
+            SetDlgItemTextW(h, 132, wide(&file).as_ptr());
+            SetFocus(GetDlgItem(h, 137));
+        }
+        Err(msg) => {
+            MessageBoxW(h, wide(msg).as_ptr(), w!("ZIP"), MB_ICONWARNING);
+        }
+    }
+    false
 }
 unsafe fn plugin_status(h: HWND) {
     let path = text(h, 132);
@@ -486,7 +532,7 @@ unsafe fn plugin_status(h: HWND) {
     } else if crate::plugins::parse(&format!("-probe {path}")).is_err()
         || !std::path::Path::new(&path).is_file()
     {
-        "EXE 不存在或路径无效 / Missing or invalid EXE".into()
+        "插件文件不存在或路径无效 / Missing or invalid file".into()
     } else {
         let version = PLUGIN_VERSION.with_borrow_mut(|entry| {
             if let Some((last, version)) = entry.as_ref() {
@@ -494,7 +540,14 @@ unsafe fn plugin_status(h: HWND) {
                     return version.clone();
                 }
             }
-            let version = crate::plugins::version(&path).unwrap_or_else(|| "—".into());
+            let file = std::path::Path::new(&path);
+            let version = if crate::plugins::package::managed(file) {
+                crate::plugins::package::manifest(file)
+                    .map(|m| format!("{} · {}", m.version, m.permissions.join(", ")))
+                    .unwrap_or_else(String::from)
+            } else {
+                crate::plugins::version(&path).unwrap_or_else(|| "—".into())
+            };
             *entry = Some((path.clone(), version.clone()));
             version
         });
@@ -684,6 +737,34 @@ unsafe fn save(h: HWND) -> Result<(), String> {
     let c = read(h)?;
     let owner = GetWindow(h, GW_OWNER);
     let old = panel::config().0;
+    let previous = crate::plugins::parse(&old.plugins)?;
+    for (id, (on, path)) in crate::plugins::parse(&c.plugins)? {
+        if !on || previous.get(&id) == Some(&(true, path)) {
+            continue;
+        }
+        let file = std::path::Path::new(path);
+        let info = if crate::plugins::package::managed(file) {
+            let m = crate::plugins::package::manifest(file)?;
+            format!(
+                "{} v{} · {}\n声明权限 / Declared: {:?}",
+                m.id, m.version, m.entry, m.permissions
+            )
+        } else {
+            "旧版 EXE，未声明权限 / Legacy EXE".into()
+        };
+        let prompt = format!(
+            "{id}\n{info}\n{path}\n\n权限声明不限制实际访问。插件能以你的身份读取文件、联网和启动程序。仅启用可信来源，继续吗？\nNo sandbox. The plugin runs with your full user privileges. Enable?"
+        );
+        if MessageBoxW(
+            h,
+            wide(&prompt).as_ptr(),
+            w!("插件风险 / Plugin risk"),
+            MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2,
+        ) != IDYES
+        {
+            return Err("已取消启用 / Cancelled".into());
+        }
+    }
     let next = 3 - HOT.get();
     let (mods, key) = config::hotkey(&c.hotkey).unwrap();
     let change = !BOUND.get() || config::hotkey(&old.hotkey) != Some((mods, key));
@@ -971,6 +1052,9 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
             GetStockObject(DC_BRUSH) as _
         }
         WM_TIMER if a == 1 => {
+            if poll_install(h) {
+                return 0;
+            }
             checked_dirs(h);
             if GetWindowLongPtrW(GetDlgItem(h, 46), GWLP_USERDATA) != 0 {
                 plugin_status(h);
@@ -1147,6 +1231,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
                 DeleteObject(GetWindowLongPtrW(GetDlgItem(h, id), GWLP_USERDATA) as _);
             }
             CHECK.replace(None);
+            INSTALL.replace(None);
             PLUGIN_VERSION.replace(None);
             WINDOW.set(null_mut());
             DeleteObject(GetWindowLongPtrW(h, GWLP_USERDATA) as _);
@@ -1946,7 +2031,7 @@ pub unsafe fn show(owner: HWND) {
     add(
         95,
         "BUTTON",
-        label("选择文件", "File…"),
+        label("文件 / ZIP", "File / ZIP"),
         24,
         310,
         104,
@@ -2056,8 +2141,8 @@ pub unsafe fn show(owner: HWND) {
     caption(
         138,
         label(
-            "仅启用可信 EXE，以当前用户权限运行，无沙箱",
-            "Trusted EXEs only. Runs as you without a sandbox.",
+            "选择 EXE、plugin.json 或 ZIP。仅启用可信插件，无沙箱",
+            "EXE, plugin.json or ZIP. Trusted sources only. No sandbox.",
         ),
         24,
         76,
@@ -2074,13 +2159,7 @@ pub unsafe fn show(owner: HWND) {
         (LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS) as u32,
     );
     caption(139, label("名称", "Name"), 24, 238, 130);
-    caption(
-        140,
-        label("EXE 绝对路径", "Absolute EXE path"),
-        166,
-        238,
-        430,
-    );
+    caption(140, label("EXE / 清单", "EXE / JSON"), 166, 238, 430);
     add(131, "EDIT", "", 24, 264, 130, 30, WS_BORDER | 128);
     add(132, "EDIT", "", 166, 264, 430, 30, WS_BORDER | 128);
     add(
@@ -2575,6 +2654,17 @@ fn preferences_roundtrip() {
         check(h, 137, true);
         PLUGIN.edit(h, 3).unwrap();
         assert!(read(h).unwrap().plugins.starts_with("+echo "));
+        INSTALL.replace(Some(std::thread::spawn(|| {
+            Ok(("echo".into(), r"C:\new\plugin.json".into()))
+        })));
+        EnableWindow(h, 0);
+        while poll_install(h) {
+            std::thread::yield_now();
+        }
+        assert_ne!(IsWindowEnabled(h), 0);
+        assert!(!checked(h, 137));
+        PLUGIN.edit(h, 3).unwrap();
+        assert_eq!(read(h).unwrap().plugins, r"-echo C:\new\plugin.json");
         SendDlgItemMessageW(h, 130, LB_SETCURSEL, 0, 0);
         PLUGIN.edit(h, 4).unwrap();
         assert!(read(h).unwrap().plugins.is_empty());

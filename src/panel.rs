@@ -1597,10 +1597,11 @@ unsafe fn execute(h: HWND, a: Option<Action>) {
             }
         }
         Some(Action::Plugin(path, query)) => PANEL.with_borrow_mut(|p| {
-            let sent = p
-                .worker
-                .as_ref()
-                .is_some_and(|w| w.plugins.try_send((p.query.seq, path, query)).is_ok());
+            let sent = p.worker.as_ref().is_some_and(|w| {
+                w.plugins
+                    .try_send((p.query.seq, path, query, crate::plugins::generation()))
+                    .is_ok()
+            });
             p.external = vec![(
                 if sent {
                     "运行中 / Running…"
@@ -2758,6 +2759,7 @@ unsafe fn history(h: HWND) {
     input(h, "")
 }
 pub fn shutdown() {
+    crate::plugins::reload();
     flush_clips();
     PANEL.with_borrow_mut(|p| *p = Panel::default());
 }
@@ -3030,6 +3032,7 @@ pub unsafe fn apply(h: HWND, c: crate::config::Config, logging: bool) {
         }
         p.clips.trim(c.clip_limit);
         p.clips.expire(c.clip_minutes);
+        crate::plugins::reload();
         p.cfg = c;
         p.save_clips();
         p.overlay = None;

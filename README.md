@@ -112,7 +112,7 @@ cargo clippy --locked --all-targets -- -D warnings
 
 - 配置和历史位于 `%LOCALAPPDATA%\WoxRust`。**F6** 暂停或恢复记录，**F7** 确认后清空历史、使用次数及查询偏好。
 - 剪贴板历史默认关闭，开启后默认只在内存中保留 30 条文本。v1.3.0 可在“隐私与历史”中单独启用加密保存、过期清理、来源排除及 Ctrl+Alt+V。详见[剪贴板使用说明](docs/guide.md#clipboard)。
-- CMD 和外部插件会执行本机代码。插件默认未配置，没有沙箱，仅启用可信 EXE。详见[插件协议和示例](docs/plugins.md)。
+- CMD 和外部插件会执行本机代码。插件默认未配置，没有沙箱，仅启用可信插件。P17 开发版可选择 EXE、plugin.json 或本地 ZIP，支持自定义配置和权限提示。详见[插件协议和示例](docs/plugins.md)。
 
 <details>
 <summary>查看隐私与历史设置</summary>

@@ -1,10 +1,11 @@
+pub mod package;
 use crate::{core::Action, tools::Row};
 use std::{
     collections::BTreeMap,
     io::{Read, Write},
     os::windows::process::CommandExt,
     path::Path,
-    process::{Command, Stdio},
+    process::Stdio,
     sync::mpsc,
     thread,
     time::{Duration, Instant},
@@ -27,12 +28,16 @@ pub fn parse(raw: &str) -> Result<BTreeMap<String, (bool, &str)>, String> {
             || file.starts_with(r"\\")
             || file.starts_with("//")
             || file.chars().any(char::is_control)
-            || !path
-                .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+            || !package::managed(path)
+                && !path
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
             || list.insert(id, (key.starts_with('+'), file)).is_some()
         {
-            return Err(format!("插件名或 EXE 路径无效 / Invalid plugin #{}", i + 1));
+            return Err(format!(
+                "插件名或 EXE / plugin.json 路径无效 / Invalid plugin #{}",
+                i + 1
+            ));
         }
     }
     Ok(list)
@@ -155,6 +160,20 @@ fn example_roundtrip() {
         .unwrap()
         .join("examples/echo.exe");
     let path = path.to_str().unwrap();
+    assert_eq!(
+        invoke(
+            path,
+            "",
+            Duration::from_secs(1),
+            generation().wrapping_sub(1)
+        )
+        .err(),
+        Some("插件已停止 / Stopped")
+    );
+    assert_eq!(
+        run(path, "__crash", Duration::from_secs(3)).err(),
+        Some("插件异常退出 / Plugin failed")
+    );
     let rows = run(path, "中文：&", Duration::from_secs(3)).unwrap();
     assert!(matches!(&rows[0].2,Action::Text(s) if s=="中文：&"));
     assert!(matches!(
@@ -166,11 +185,32 @@ fn example_roundtrip() {
         Err("结果超过 64 KiB / Output too large")
     ));
 }
+use std::sync::atomic::{AtomicU64, Ordering};
+static GENERATION: AtomicU64 = AtomicU64::new(0);
+pub fn generation() -> u64 {
+    GENERATION.load(Ordering::Acquire)
+}
+pub fn reload() {
+    GENERATION.fetch_add(1, Ordering::AcqRel);
+}
 const MAX: u64 = 65536;
-pub fn run(path: &str, input: &str, timeout: Duration) -> Result<Vec<Row>, &'static str> {
+#[cfg(test)]
+fn run(path: &str, input: &str, timeout: Duration) -> Result<Vec<Row>, &'static str> {
+    invoke(path, input, timeout, generation())
+}
+pub fn invoke(
+    path: &str,
+    input: &str,
+    timeout: Duration,
+    epoch: u64,
+) -> Result<Vec<Row>, &'static str> {
+    let cancelled = "插件已停止 / Stopped";
+    if epoch != generation() {
+        return Err(cancelled);
+    }
     let start = Instant::now();
-    let data = serde_json::to_vec(&serde_json::json!({"version":1,"query":input})).unwrap();
-    let mut child = Command::new(path)
+    let (mut command, timeout, data) = package::prepare(Path::new(path), timeout, input)?;
+    let mut child = command
         .creation_flags(0x08000000)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -195,15 +235,28 @@ pub fn run(path: &str, input: &str, timeout: Duration) -> Result<Vec<Row>, &'sta
     });
     let result = (|| {
         let timeout_msg = "插件超时 / Timeout";
-        let data = rx
-            .recv_timeout(timeout.saturating_sub(start.elapsed()))
-            .map_err(|_| timeout_msg)?
-            .map_err(|_| "读取失败 / Read failed")?;
+        let data = loop {
+            if epoch != generation() {
+                return Err(cancelled);
+            }
+            let remaining = timeout.saturating_sub(start.elapsed());
+            if remaining.is_zero() {
+                return Err(timeout_msg);
+            }
+            match rx.recv_timeout(remaining.min(Duration::from_millis(25))) {
+                Ok(Ok(bytes)) => break bytes,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                _ => return Err("读取失败 / Read failed"),
+            }
+        };
         if data.len() > MAX as usize {
             return Err("结果超过 64 KiB / Output too large");
         }
         loop {
-            if let Ok(Some(status)) = child.try_wait() {
+            if epoch != generation() {
+                return Err(cancelled);
+            }
+            if let Some(status) = child.try_wait().map_err(|_| "进程状态读取失败")? {
                 return if status.success() {
                     response(&data)
                 } else {
@@ -248,6 +301,34 @@ pub fn report(path: &str, state: &'static str) {
             map.pop_first();
         }
         map.insert(path.to_owned(), state);
+    }
+}
+pub fn log(dir: &Path, path: &str, elapsed: Duration) {
+    use std::{
+        fs,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+    let file = dir.join("plugins.log");
+    if fs::metadata(&file).is_ok_and(|m| m.len() >= 128 * 1024)
+        && fs::rename(&file, dir.join("plugins.old.log")).is_err()
+    {
+        return;
+    }
+    if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(file) {
+        let seconds = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let id = std::hash::BuildHasher::hash_one(
+            &std::hash::BuildHasherDefault::<std::collections::hash_map::DefaultHasher>::default(),
+            path,
+        );
+        let _ = writeln!(
+            f,
+            "{seconds} {id:016x} {}ms {}",
+            elapsed.as_millis(),
+            status(path)
+        );
     }
 }
 pub fn version(path: &str) -> Option<String> {
