@@ -152,13 +152,7 @@ fn attach(child: &std::process::Child) -> Option<Job> {
 #[test]
 #[ignore = "build example echo first"]
 fn example_roundtrip() {
-    let path = std::env::current_exe()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .join("examples/echo.exe");
+    let path = echo_fixture();
     let path = path.to_str().unwrap();
     assert_eq!(
         invoke(
@@ -381,13 +375,7 @@ fn plugin_stress() {
         assert_ne!(GetProcessHandleCount(GetCurrentProcess(), &mut n), 0);
         n
     };
-    let exe = std::env::current_exe()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .join("examples/echo.exe");
+    let exe = echo_fixture();
     let path = exe.to_str().unwrap();
     let digest = package::fingerprint(&exe).unwrap().digest;
     let before = handles();
@@ -413,4 +401,19 @@ fn plugin_stress() {
     let after = handles();
     println!("500 iterations, handles {before} -> {after}");
     assert!(after <= before + 8);
+}
+
+#[cfg(test)]
+fn echo_fixture() -> std::path::PathBuf {
+    // Cargo may put the test harness under deps/ or build/.../out/.
+    let test = std::env::current_exe().unwrap();
+    test.ancestors()
+        .find(|p| {
+            matches!(
+                p.file_name().and_then(|s| s.to_str()),
+                Some("debug" | "release")
+            )
+        })
+        .expect("expected a debug or release profile directory")
+        .join("examples/echo.exe")
 }
