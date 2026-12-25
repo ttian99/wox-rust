@@ -148,6 +148,48 @@ fn stability() {
                 .is_some_and(|s| s.eq_ignore_ascii_case(&sample.display().to_string())),
             "Everything did not return the indexed fixture"
         );
+        let child = crate::worker::home().join("P14 test folder");
+        std::fs::create_dir_all(&child).unwrap();
+        let larger = child.join(format!("{name}-large.txt"));
+        std::fs::write(&larger, [b'x'; 8192]).unwrap();
+        for (q, expected) in [
+            (
+                format!(
+                    r#":file {name} in:"{}" sort:-size"#,
+                    crate::worker::home().display()
+                ),
+                &larger,
+            ),
+            (
+                format!(
+                    r#":file {name} parent:"{}" min:2kb max:5kb created:today sort:name"#,
+                    crate::worker::home().display()
+                ),
+                &sample,
+            ),
+            (format!(r#":es "{name}-large" ext:txt"#), &larger),
+        ] {
+            let wide: Vec<_> = q.encode_utf16().chain([0]).collect();
+            let matches = || {
+                bench::first_path()
+                    .is_some_and(|s| s.eq_ignore_ascii_case(&expected.display().to_string()))
+            };
+            for _ in 0..12 {
+                std::thread::sleep(Duration::from_millis(200));
+                SetWindowTextW(e, wide.as_ptr());
+                wait(h, false);
+                if matches() {
+                    break;
+                }
+            }
+            assert!(
+                matches(),
+                "unexpected result for {q}: {:?}",
+                bench::first_path()
+            );
+        }
+        std::fs::remove_file(larger).unwrap();
+        std::fs::remove_dir(child).unwrap();
         std::fs::remove_file(sample).unwrap();
         println!("combined filters OK");
         assert!(bench::font_count() <= 12);

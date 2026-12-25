@@ -93,6 +93,18 @@ pub fn lookup(text: &str, id: u32) -> Result<Vec<String>, i32> {
             let reply = api!("Everything_IsQueryReply", Reply);
             api!("Everything_SetReplyWindow", unsafe extern "system" fn(HWND))(window);
             api!("Everything_SetReplyID", unsafe extern "system" fn(u32))(id);
+            let plan = crate::filters::request(text)
+                .map(crate::filters::plan)
+                .transpose()
+                .map_err(|_| 24)?;
+            let text = if let Some((query, order)) = &plan {
+                if let Some(order) = order {
+                    api!("Everything_SetSort", unsafe extern "system" fn(u32))(*order);
+                }
+                query.as_str()
+            } else {
+                crate::filters::native(text).unwrap_or(text)
+            };
             let wide: Vec<u16> = text.encode_utf16().chain([0]).collect();
             search(wide.as_ptr());
             limit(30);

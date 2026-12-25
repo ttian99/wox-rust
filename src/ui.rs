@@ -428,7 +428,12 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
             crate::panel::cancel(h)
         }
         WM_CLIPBOARDUPDATE => crate::panel::clip_update(h),
-        WM_MOUSEMOVE => crate::panel::pointer(h, b),
+        WM_LBUTTONDOWN => crate::panel::drag_start(h, b),
+        WM_CAPTURECHANGED => crate::panel::drag_cancel(),
+        WM_MOUSEMOVE => {
+            crate::panel::drag_move(h, b);
+            crate::panel::pointer(h, b)
+        }
         windows_sys::Win32::UI::Controls::WM_MOUSELEAVE => crate::panel::leave(h),
         WM_MOUSEWHEEL => crate::panel::wheel(h, a),
         WM_RBUTTONUP if (b >> 16) as i16 as i32 * 96 < 60 * GetDpiForWindow(h) as i32 => {
@@ -803,7 +808,7 @@ pub fn isolated_test() -> bool {
 }
 pub fn run() {
     unsafe {
-        windows_sys::Win32::System::Com::CoInitializeEx(null(), 2);
+        let _ole = windows::Win32::System::Ole::OleInitialize(None);
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         // Only the explicit test entry point with its own profile may coexist.
         let isolated = isolated_test();
@@ -887,6 +892,9 @@ pub fn run() {
         crate::panel::shutdown();
         session.finish();
         CloseHandle(mutex);
+        if _ole.is_ok() {
+            windows::Win32::System::Ole::OleUninitialize();
+        }
     }
 }
 

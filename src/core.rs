@@ -38,6 +38,7 @@ pub enum Action {
     Hide(App),
     Unhide(String),
     Copy(App),
+    CopyFile(App),
     Locate(App),
     PromptArgs(App),
     RunArgs(App),

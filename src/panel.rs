@@ -294,7 +294,7 @@ impl Panel {
             None
         };
         self.rows_data.clear();
-        self.hits = if self.cfg.programs && crate::filters::request(q).is_none() {
+        self.hits = if self.cfg.programs && !crate::filters::explicit(q) {
             crate::worker::guarded(|| self.idx.candidates(&self.query.raw)).unwrap_or_default()
         } else {
             vec![]
@@ -305,7 +305,7 @@ impl Panel {
         // Only absolute local paths participate in ordinary search. Commands stay behind @.
         if !self.cfg.aliases.is_empty()
             && self.cfg.programs
-            && crate::filters::request(q).is_none()
+            && !crate::filters::explicit(q)
             && let Ok(aliases) = crate::tools::aliases(&self.cfg.aliases)
             && let Some(id) = aliases.get(&q.to_lowercase())
             && std::path::Path::new(id).is_absolute()
@@ -369,8 +369,13 @@ impl Panel {
         self.hits
             .retain(|h| !self.records.is_hidden(&app(h.index).id));
         let pin = self.records.pins.get(&crate::records::keyword(q));
+        let sorted = sorted_query(q);
         let preferred = self.records.preferred(q);
         for hit in &mut self.hits {
+            if sorted {
+                hit.score = -(hit.index as i32);
+                continue;
+            }
             let id = &app(hit.index).id;
             let count = self.records.counts.get(id).copied().unwrap_or_default();
             if !self.records.disabled && count > 0 {
@@ -445,7 +450,9 @@ impl Panel {
             return;
         }
         self.pending = false;
-        self.everything = Some(result.is_ok());
+        if crate::worker::navigation(&self.query.raw).is_none() {
+            self.everything = Some(result.is_ok());
+        }
         self.offline = result.is_err();
         self.files = result.unwrap_or_default();
         self.search()
@@ -644,9 +651,7 @@ pub unsafe fn changed(h: HWND) {
                 && !p.query.raw.trim().is_empty();
         if p.pending {
             if let Some(w) = &p.worker {
-                let request = crate::filters::request(&p.query.raw)
-                    .and_then(|term| crate::filters::compile(term).ok())
-                    .unwrap_or_else(|| p.query.raw.clone());
+                let request = p.query.raw.clone();
                 let _ = w.files.send((p.query.seq, request));
             }
         }
@@ -704,6 +709,12 @@ pub unsafe fn ready(h: HWND) {
     }
 }
 // Preserve the original file cap. Give frequent programs diminishing returns.
+fn sorted_query(q: &str) -> bool {
+    crate::filters::native(q).is_some()
+        || crate::filters::request(q)
+            .and_then(|term| crate::filters::plan(term).ok()?.1)
+            .is_some()
+}
 fn usage_bonus(count: i32, program: bool) -> i32 {
     let n = count.max(0);
     if !program {
@@ -1581,6 +1592,14 @@ unsafe fn execute(h: HWND, a: Option<Action>) {
             });
             back(h);
         }
+        Some(Action::CopyFile(app)) => {
+            if copy_file(&app.id).is_ok() {
+                back(h);
+                ShowWindow(h, SW_HIDE);
+            } else {
+                failure()
+            }
+        }
         Some(Action::Copy(app)) => {
             if copy(h, &app.id) {
                 back(h);
@@ -1718,7 +1737,48 @@ pub unsafe fn wheel(h: HWND, a: usize) {
         InvalidateRect(h, std::ptr::null(), 1);
     }
 }
+thread_local! {
+    static DRAG:RefCell<Option<(isize,String)>>=const{RefCell::new(None)};
+}
+pub fn drag_cancel() {
+    DRAG.take();
+}
+pub unsafe fn drag_start(h: HWND, b: isize) {
+    drag_cancel();
+    let action = PANEL.with_borrow(|p| p.action(p.row_at(mouse_y(h, b))?));
+    if let Some(Action::Open(app)) = action
+        && app.source == Source::File
+        && std::path::Path::new(&app.id).is_absolute()
+    {
+        windows_sys::Win32::UI::Input::KeyboardAndMouse::SetCapture(h);
+        DRAG.set(Some((b, app.id)));
+    }
+}
+pub unsafe fn drag_move(h: HWND, b: isize) {
+    use windows::Win32::{
+        Foundation::HWND as Window, System::Ole::DROPEFFECT_COPY, UI::Shell::SHDoDragDrop,
+    };
+    if !DRAG.with_borrow(|state| {
+        state.as_ref().is_some_and(|(start, _)| {
+            (*start as i16 as i32 - b as i16 as i32).abs() >= GetSystemMetrics(SM_CXDRAG)
+                || ((*start >> 16) as i16 as i32 - (b >> 16) as i16 as i32).abs()
+                    >= GetSystemMetrics(SM_CYDRAG)
+        })
+    }) {
+        return;
+    }
+    if let Some((_, id)) = DRAG.take() {
+        windows_sys::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
+        if let Ok(data) = file_data(&id) {
+            let _ = SHDoDragDrop(Some(Window(h)), &data, None, DROPEFFECT_COPY);
+        }
+    }
+}
 pub unsafe fn click(h: HWND, b: isize) {
+    if let Some((_, id)) = DRAG.take() {
+        windows_sys::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
+        if !PANEL.with_borrow(|p|matches!(p.row_at(mouse_y(h,b)).and_then(|n|p.action(n)),Some(Action::Open(app)) if app.id==id)){return;}
+    }
     let action = PANEL.with_borrow(|p| p.action(p.row_at(mouse_y(h, b))?));
     if action.is_some() {
         execute(h, action)
@@ -1817,7 +1877,21 @@ pub unsafe fn key(h: HWND, key: u16, alt: bool) -> bool {
             if p.overlay.is_some() {
                 return None;
             }
-            let raw = crate::worker::navigation(&p.query.raw)?;
+            let Some(raw) = crate::worker::navigation(&p.query.raw) else {
+                if key != VK_RIGHT {
+                    return None;
+                }
+                let Action::Open(app) = p.action(p.selected)? else {
+                    return None;
+                };
+                if app.source != Source::File {
+                    return None;
+                }
+                return Some(format!(
+                    "cd {}",
+                    std::path::Path::new(&app.id).parent()?.display()
+                ));
+            };
             let selected = || match p.action(p.selected)? {
                 Action::Open(app) => Some(app.id),
                 _ => None,
@@ -2210,9 +2284,9 @@ pub unsafe fn menu(h: HWND, mouse: Option<isize>) {
         if app.source != Source::Packaged {
             options.push((
                 if en {
-                    "Show in Explorer"
+                    "Show and select in Explorer"
                 } else {
-                    "打开所在文件夹"
+                    "打开所在文件夹并选中"
                 },
                 Action::Locate(app.clone()),
             ));
@@ -2221,7 +2295,7 @@ pub unsafe fn menu(h: HWND, mouse: Option<isize>) {
                 Action::Copy(app.clone()),
             ));
         }
-        if p.tools.is_empty() {
+        if p.tools.is_empty() && !sorted_query(&p.query.raw) {
             let pinned =
                 p.records.pins.get(&crate::records::keyword(&p.query.raw)) == Some(&app.id);
             options.push((
@@ -2313,6 +2387,30 @@ pub unsafe fn menu(h: HWND, mouse: Option<isize>) {
                 Action::Hide(app.clone()),
             ));
         }
+        if app.source == Source::File && std::path::Path::new(&app.id).is_absolute() {
+            options.push((
+                if en {
+                    "Copy file or folder"
+                } else {
+                    "复制文件或目录"
+                },
+                Action::CopyFile(app.clone()),
+            ));
+            options.push((
+                if en {
+                    "Search within parent"
+                } else {
+                    "在所在目录中搜索"
+                },
+                Action::Restore(format!(
+                    r#":file in:"{}" "#,
+                    std::path::Path::new(&app.id)
+                        .parent()
+                        .unwrap_or(std::path::Path::new(&app.id))
+                        .display()
+                )),
+            ));
+        }
         let (entries, actions) = options
             .into_iter()
             .map(|(name, action)| {
@@ -2351,8 +2449,24 @@ pub unsafe fn menu(h: HWND, mouse: Option<isize>) {
         input(h, "")
     }
 }
+fn file_data(id: &str) -> windows::core::Result<windows::Win32::System::Com::IDataObject> {
+    use windows::Win32::UI::Shell::*;
+    unsafe {
+        let item: IShellItem =
+            SHCreateItemFromParsingName(&windows::core::HSTRING::from(id), None)?;
+        item.BindToHandler(None, &BHID_DataObject)
+    }
+}
+fn copy_file(id: &str) -> windows::core::Result<()> {
+    use windows::Win32::System::Ole::*;
+    let data = file_data(id)?;
+    unsafe {
+        OleSetClipboard(&data)?;
+        OleFlushClipboard()
+    }
+}
 fn locate(id: &str) -> bool {
-    if !std::path::Path::new(id).exists() {
+    if !std::path::Path::new(id).is_absolute() || !std::path::Path::new(id).exists() {
         return false;
     }
     unsafe {
@@ -2831,4 +2945,39 @@ fn broad_query_retains_pins_and_bounds_copies() {
     assert_eq!(p.rows_data.len(), 4 * p.cfg.rows);
     assert_eq!(p.rows_data[p.hits[0].index].id, "4999");
     assert_eq!(p.rows_data[p.hits[1].index].id, "0");
+}
+
+#[test]
+fn shell_transfer_format() {
+    use windows::Win32::System::{Com::*, Ole::*};
+    unsafe {
+        OleInitialize(None).unwrap();
+        for path in [
+            std::env::current_dir().unwrap(),
+            std::env::current_dir().unwrap().join("Cargo.toml"),
+        ] {
+            let data = file_data(path.to_str().unwrap()).unwrap();
+            let spec = FORMATETC {
+                cfFormat: CF_HDROP.0,
+                dwAspect: DVASPECT_CONTENT.0,
+                lindex: -1,
+                tymed: TYMED_HGLOBAL.0 as u32,
+                ..Default::default()
+            };
+            data.QueryGetData(&spec).ok().unwrap();
+        }
+        OleUninitialize();
+    }
+}
+#[test]
+fn sdk_order_survives_personalization() {
+    let mut p = Panel::default();
+    p.cfg.files = true;
+    for q in [":es file:", ":file sort:-size"] {
+        p.query.update(q, &[]);
+        p.records.pin(q, r"C:\second.txt");
+        p.files = vec![r"C:\first.txt".into(), r"C:\second.txt".into()];
+        p.search();
+        assert!(matches!(p.action(0),Some(Action::Open(app)) if app.id==r"C:\first.txt"));
+    }
 }

@@ -135,16 +135,31 @@ fn load_icon(id: &str, size: IconSize) -> Icon {
     }
 }
 pub fn navigation(raw: &str) -> Option<&str> {
-    raw.trim_start().strip_prefix("cd ").map(str::trim)
+    let path = raw.trim_start().strip_prefix("cd ")?.trim();
+    Some(
+        path.strip_prefix('"')
+            .and_then(|p| p.strip_suffix('"'))
+            .unwrap_or(path),
+    )
 }
 fn folders(raw: &str) -> Result<Vec<String>, i32> {
     use std::path::Path;
     let home = std::env::var("USERPROFILE").unwrap_or_default();
-    let path = Path::new(if raw.is_empty() || raw == "~" {
-        home.as_str()
-    } else {
-        raw
-    });
+    let expanded;
+    let path = Path::new(
+        if let Some(sub) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
+            expanded = if sub.is_empty() {
+                Path::new(&home).to_owned()
+            } else {
+                Path::new(&home).join(sub)
+            };
+            expanded.to_str().ok_or(1)?
+        } else if raw.is_empty() || raw == "~" {
+            home.as_str()
+        } else {
+            raw
+        },
+    );
     if !path.is_absolute() {
         return Err(1);
     }
@@ -181,6 +196,8 @@ fn browse_folders() {
     let rows = folders(&root.join("sr").display().to_string()).unwrap();
     assert!(rows.contains(&root.join("src").display().to_string()));
     assert!(folders("relative").is_err());
+    assert_eq!(navigation(r#"cd "C:\My Files""#), Some(r"C:\My Files"));
+    assert_eq!(folders("~/").unwrap(), folders("~").unwrap());
 }
 // Coalesce explicit requests in the bounded channel. A timeout is a background scan.
 fn next_scan(rx: &Receiver<()>, interval: std::time::Duration) -> Option<bool> {
@@ -308,7 +325,7 @@ impl Worker {
                         #[cfg(not(feature = "everything"))]
                         let result = Err(20);
                         let path = std::path::Path::new(q.trim());
-                        if path.is_absolute() && path.is_dir() {
+                        if !crate::filters::explicit(&q) && path.is_absolute() && path.is_dir() {
                             let mut rows: Vec<String> = result.unwrap_or_default();
                             rows.insert(0, q.trim().to_owned());
                             rows.truncate(30);
@@ -350,8 +367,11 @@ impl Worker {
                 CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as _);
             }
             for (id, size) in jobs {
-                let icon = load_icon(&id, size);
-                if send.send(Event::Icon(id, size, icon)).is_err() {
+                let icon = guarded(|| load_icon(&id, size)).unwrap_or(Icon(0));
+                if send
+                    .send(Event::Icon(id.to_lowercase(), size, icon))
+                    .is_err()
+                {
                     break;
                 }
                 notify()
@@ -435,6 +455,10 @@ impl Worker {
         }
     }
     pub fn icon(&mut self, id: &str, px: i32) -> usize {
+        // Windows paths are case insensitive. Keep a single pending request per size.
+        let key = id.to_lowercase();
+        let original = id;
+        let id = key.as_str();
         let size = IconSize::for_pixels(px);
         let cache = self.caches.entry(size).or_default();
         if let Some(i) = cache.icons.get(id) {
@@ -445,7 +469,7 @@ impl Worker {
             return i.as_ref().map_or(0, |i| i.0);
         }
 
-        if !id.is_empty() && self.icons.try_send((id.to_owned(), size)).is_ok() {
+        if !id.is_empty() && self.icons.try_send((original.to_owned(), size)).is_ok() {
             if cache.icons.len() >= if size == IconSize::Jumbo { 24 } else { 64 } {
                 if let Some(old) = cache.order.pop_front() {
                     cache.icons.remove(&old);

@@ -323,6 +323,7 @@ pub fn route(raw: &str, cfg: &crate::config::Config) -> Vec<Row> {
             ("b * ", "常用程序 / Frequent"),
             (":hidden ", "恢复隐藏项 / Restore hidden"),
             (":clip ", "剪贴板 / Clipboard"),
+            (":es ", "Everything 原生语法 / Native query"),
             (":file ", "文件过滤 / File filters"),
             (":win ", "窗口切换 / Windows"),
             (":set ", "Windows 设置 / Settings"),
@@ -371,11 +372,26 @@ pub fn route(raw: &str, cfg: &crate::config::Config) -> Vec<Row> {
     if let Some(term) = q.strip_prefix(":win") {
         return crate::switcher::rows(term);
     }
+    if let Some(term) = crate::filters::native(q) {
+        if !cfg.files || term.is_empty() {
+            return vec![(
+                "Everything".into(),
+                if cfg.files {
+                    ":es folder: | ext:pdf;txt"
+                } else {
+                    "文件搜索已关闭 / File search disabled"
+                }
+                .into(),
+                Action::Ignore,
+            )];
+        }
+        return vec![];
+    }
     if let Some(term) = crate::filters::request(q) {
         let note = if !cfg.files {
             "文件搜索已关闭 / File search disabled"
         } else if term.is_empty() {
-            ":file type:pdf size:>1mb modified:today"
+            ":file type:pdf in:C:\\Work min:1mb sort:-time"
         } else {
             match crate::filters::compile(term) {
                 Ok(_) => return vec![],
