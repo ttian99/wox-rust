@@ -26,6 +26,7 @@ pub struct Colors {
     pub edge: u32,
     pub text: u32,
     pub muted: u32,
+    pub subtitle: u32,
     pub selection: u32,
     pub accent: u32,
 }
@@ -35,6 +36,7 @@ pub const DARK: Colors = Colors {
     edge: 0x524337,
     text: 0xfffaf8,
     muted: 0xdacdc4,
+    subtitle: 0xc6b5a6,
     selection: 0x60432a,
     accent: 0xffd193,
 };
@@ -44,6 +46,7 @@ const LIGHT: Colors = Colors {
     edge: 0xe9e0d7,
     text: 0x30241a,
     muted: 0x695342,
+    subtitle: 0x7e6b5d,
     selection: 0xffeddb,
     accent: 0xb55108,
 };
@@ -216,6 +219,11 @@ unsafe fn paint_buffered(h: HWND, target: HDC) {
     SetDCBrushColor(dc, colors().bg);
     FillRect(dc, &r, GetStockObject(DC_BRUSH));
     crate::panel::paint(h, dc);
+    // Keep the outline visible even where the system shadow fades out.
+    let c = colors();
+    let outline = if c.bg == LIGHT.bg { 0xc6af98 } else { 0x806951 };
+    SetDCBrushColor(dc, outline);
+    FrameRect(dc, &r, GetStockObject(DC_BRUSH));
     if !prev.is_null() {
         BitBlt(target, 0, 0, r.right, r.bottom, mem, 0, 0, SRCCOPY);
         SelectObject(mem, prev);
@@ -280,9 +288,9 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
             let margin = 18 * d / 96;
             MoveWindow(
                 GetDlgItem(h, EDIT),
-                64 * d / 96,
+                margin,
                 (54 - crate::panel::edit_size() - 14) * d / 192,
-                (r.right - margin - 64 * d / 96).max(1),
+                (r.right - 2 * margin).max(1),
                 38 * d / 96,
                 1,
             );
@@ -475,6 +483,7 @@ pub fn run() {
                 MB_OK,
             );
         }
+        show(h);
         let mut msg: MSG = zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
             if crate::settings::dialog(&msg) {

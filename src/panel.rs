@@ -766,10 +766,7 @@ unsafe fn line(dc: HDC, mut rect: RECT, size: i32, color: u32, s: &str, marks: &
         std::ptr::null(),
     );
     if !marks.is_empty() {
-        let accent = crate::ui::colors().accent;
-        SetTextColor(dc, accent);
-        SetDCBrushColor(dc, accent);
-        let bottom = (rect.top + bounds.cy).min(rect.bottom);
+        SetTextColor(dc, crate::ui::colors().accent);
         for run in marked_runs(s, marks, end) {
             let left = rect.left + advances[run.start];
             ExtTextOutW(
@@ -781,16 +778,6 @@ unsafe fn line(dc: HDC, mut rect: RECT, size: i32, color: u32, s: &str, marks: &
                 text[run.start..].as_ptr(),
                 run.len() as _,
                 std::ptr::null(),
-            );
-            FillRect(
-                dc,
-                &RECT {
-                    left,
-                    top: bottom - (size / 12).max(1),
-                    right: rect.left + advances[run.end],
-                    bottom,
-                },
-                GetStockObject(DC_BRUSH),
             );
         }
     }
@@ -908,15 +895,6 @@ pub unsafe fn paint(h: HWND, dc: HDC) {
             right: rc.right - scale(14),
         };
         let colors = crate::ui::colors();
-        let pen = CreatePen(PS_SOLID, scale(2), colors.accent);
-        let previous = SelectObject(dc, pen);
-        let brush = SelectObject(dc, GetStockObject(NULL_BRUSH));
-        Ellipse(dc, scale(21), scale(17), scale(39), scale(35));
-        MoveToEx(dc, scale(36), scale(32), null_mut());
-        LineTo(dc, scale(44), scale(40));
-        SelectObject(dc, brush);
-        SelectObject(dc, previous);
-        DeleteObject(pen);
         let footer = p.divider();
         SetDCBrushColor(dc, colors.edge);
         for pos in [54, footer]
@@ -1126,8 +1104,8 @@ pub unsafe fn paint(h: HWND, dc: HDC) {
                     right: text_right,
                     ..box_at(64, y + 25, y + 48)
                 },
-                scale((p.cfg.font - 4).clamp(13, 14)),
-                crate::ui::colors().muted,
+                scale((p.cfg.font - 5).clamp(12, 13)),
+                colors.subtitle,
                 &app.id,
                 &[],
             );
