@@ -150,28 +150,11 @@ fn blocked(names: &str, source: Option<&str>) -> bool {
         .any(|n| n.trim().to_lowercase() == name)
 }
 fn owner_path() -> Option<String> {
-    use windows_sys::Win32::{
-        Foundation::CloseHandle, System::Threading::*,
-        UI::WindowsAndMessaging::GetWindowThreadProcessId,
-    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
     unsafe {
         let mut pid = 0;
         GetWindowThreadProcessId(GetClipboardOwner(), &mut pid);
-        if pid == 0 {
-            return None;
-        }
-        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if process.is_null() {
-            return None;
-        }
-        let mut buf = vec![0u16; 32768];
-        let mut len = buf.len() as u32;
-        let ok = QueryFullProcessImageNameW(process, 0, buf.as_mut_ptr(), &mut len);
-        CloseHandle(process);
-        if ok == 0 {
-            return None;
-        }
-        String::from_utf16(&buf[..len as usize]).ok()
+        crate::platform::process_path(pid)
     }
 }
 pub fn current(h: HWND, exclude: &str) -> Option<String> {

@@ -46,18 +46,33 @@ unsafe extern "system" fn collect(h: HWND, param: isize) -> i32 {
 }
 fn filter(windows: Vec<(String, Target)>, term: &str) -> Vec<Row> {
     let term = term.to_lowercase();
+    let mut processes = std::collections::HashMap::new();
     let mut rows: Vec<_> = windows
         .into_iter()
-        .filter(|(title, _)| {
-            let title = title.to_lowercase();
-            term.split_whitespace().all(|s| title.contains(s))
-        })
-        .map(|(title, target)| {
-            (
+        .filter_map(|(title, target)| {
+            let exe = processes.entry(target.pid).or_insert_with(|| {
+                crate::platform::process_path(target.pid)
+                    .and_then(|path| {
+                        std::path::Path::new(&path)
+                            .file_name()
+                            .map(|s| s.to_string_lossy().into_owned())
+                    })
+                    .unwrap_or_default()
+            });
+            let text = format!("{title} {exe} PID {}", target.pid).to_lowercase();
+            if !term.split_whitespace().all(|word| text.contains(word)) {
+                return None;
+            }
+            let state = if unsafe { IsIconic(target.hwnd as HWND) } != 0 {
+                "最小化 / Minimized · "
+            } else {
+                ""
+            };
+            Some((
                 title,
-                format!("Enter 切换 / Switch  ·  PID {}", target.pid),
+                format!("{state}{exe} · PID {} · Enter 切换 / Switch", target.pid),
                 Action::Switch(target),
-            )
+            ))
         })
         .collect();
     if rows.is_empty() {
@@ -100,6 +115,7 @@ fn window_matches() {
         ("Project 编辑器".into(), target.clone()),
         ("Mail".into(), target.clone()),
     ];
+    assert_eq!(filter(items.clone(), "PID 1").len(), 2);
     let hits = filter(items, "编辑 PRO");
     assert_eq!(hits.len(), 1);
     assert!(matches!(hits[0].2, Action::Switch(_)));

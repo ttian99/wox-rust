@@ -1913,8 +1913,8 @@ pub unsafe fn show(owner: HWND) {
     caption(
         86,
         label(
-            "输入 @别名 使用，选择列表项即可修改",
-            "Type @alias to launch. Select a row to edit.",
+            "输入 @别名 使用。短语目标以“= ”开头，回车复制",
+            "Use @alias. Start a target with “= ” to copy a phrase.",
         ),
         24,
         76,
@@ -1933,7 +1933,10 @@ pub unsafe fn show(owner: HWND) {
     caption(87, label("别名", "Alias"), 24, 238, 120);
     caption(
         88,
-        label("目标路径、网址或 > 命令", "Path, URL or > command"),
+        label(
+            "路径、网址、> 命令或 = 短语",
+            "Path, URL, > command or = phrase",
+        ),
         166,
         238,
         400,

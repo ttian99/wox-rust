@@ -1370,7 +1370,17 @@ pub unsafe fn paint(h: HWND, dc: HDC) {
             let icon = target
                 .and_then(|a| p.worker.as_mut().map(|w| w.icon(&a.id, scale(32))))
                 .unwrap_or_default();
-            if icon != 0 {
+            if let Some(Action::Swatch(_, color)) = action {
+                let mut rect = RECT {
+                    left: scale(22),
+                    right: scale(54),
+                    top: scale(y + 9),
+                    bottom: scale(y + 41),
+                };
+                pill(dc, rect, scale(9), accent);
+                InflateRect(&mut rect, -scale(1), -scale(1));
+                pill(dc, rect, scale(8), *color);
+            } else if icon != 0 {
                 DrawIconEx(
                     dc,
                     scale(22),
@@ -1585,7 +1595,7 @@ unsafe fn execute(h: HWND, a: Option<Action>) {
             PostMessageW(h, WM_CLOSE, 0, 0);
         }
         Some(Action::Ignore) => (),
-        Some(Action::Text(text)) => {
+        Some(Action::Text(text) | Action::Swatch(text, _)) => {
             if clipboard(h, &text) {
                 back(h);
                 ShowWindow(h, SW_HIDE);

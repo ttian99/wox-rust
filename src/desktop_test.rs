@@ -317,6 +317,9 @@ fn launcher_render() {
         SetWindowTextW(edit, w!(":file"));
         assert_eq!(bench::status().2, 7);
         snapshot(h, "file-help");
+        SetWindowTextW(edit, w!(":color #2374cf"));
+        assert_eq!(bench::status().2, 3);
+        snapshot(h, "p16-color");
         SetWindowTextW(edit, w!(":"));
         for (i, name) in crate::themes::NAMES.iter().enumerate() {
             COLORS.set(palette(crate::themes::FIRST + i as u8));

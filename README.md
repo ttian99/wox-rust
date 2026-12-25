@@ -65,6 +65,14 @@ Get-FileHash .\WoxRust-1.2.0-windows-x64.zip -Algorithm SHA256
 
 选中结果后按 **Ctrl + O** 查看可用操作。常用程序可按 **Ctrl + D** 收藏，输入 `b` 查看收藏。更多示例见[命令、快捷键和常见问题](docs/guide.md)。
 
+## 效率工具（P16 开发版）
+
+输入 `:` 查看命令。用 `:base 0xff` 同时查看四种进制，用 `:time` 获取当前时间戳，或用 `:win chrome` 按进程名切换窗口。输入 `:color #2374cf` 预览颜色，选中所需格式按回车复制。
+
+![颜色预览及 HEX、RGB、HSL 转换](docs/images/color-tools.png)
+
+更多例子见[效率工具使用指南](docs/guide.md#productivity)。上述增强尚未包含在 v1.2.0 下载包中。
+
 ## 外观与设置
 
 右键搜索框选择 **设置**，按 **Ctrl + F** 查找选项。外观页提供跟随系统、浅色、深色及 10 种 Wox 风格配色，支持预览和滑块调节。

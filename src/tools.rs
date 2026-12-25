@@ -36,22 +36,45 @@ impl Expr<'_> {
                         return Err("函数需要括号");
                     }
                     let value = self.parse(0, depth + 1)?;
+                    let second = if self.take(',') {
+                        Some(self.parse(0, depth + 1)?)
+                    } else {
+                        None
+                    };
                     if !self.take(')') {
                         return Err("缺少右括号");
                     }
-                    match name {
-                        "sin" => value.sin(),
-                        "cos" => value.cos(),
-                        "tan" => value.tan(),
-                        "sqrt" => value.sqrt(),
-                        "abs" => value.abs(),
-                        "ln" => value.ln(),
-                        "log" | "log10" => value.log10(),
-                        "exp" => value.exp(),
-                        "round" => value.round(),
-                        "floor" => value.floor(),
-                        "ceil" => value.ceil(),
-                        _ => return Err("未知函数"),
+                    if let Some(y) = second {
+                        match name {
+                            "min" => value.min(y),
+                            "max" => value.max(y),
+                            "pow" => value.powf(y),
+                            "hypot" => value.hypot(y),
+                            "log" if y > 0. && y != 1. => value.log(y),
+                            _ => return Err("函数参数错误"),
+                        }
+                    } else {
+                        match name {
+                            "asin" => value.asin(),
+                            "acos" => value.acos(),
+                            "atan" => value.atan(),
+                            "deg" => value.to_degrees(),
+                            "rad" => value.to_radians(),
+                            "log2" => value.log2(),
+                            "cbrt" => value.cbrt(),
+                            "sin" => value.sin(),
+                            "cos" => value.cos(),
+                            "tan" => value.tan(),
+                            "sqrt" => value.sqrt(),
+                            "abs" => value.abs(),
+                            "ln" => value.ln(),
+                            "log" | "log10" => value.log10(),
+                            "exp" => value.exp(),
+                            "round" => value.round(),
+                            "floor" => value.floor(),
+                            "ceil" => value.ceil(),
+                            _ => return Err("未知函数"),
+                        }
                     }
                 }
             }
@@ -65,7 +88,15 @@ impl Expr<'_> {
                 .bytes()
                 .take_while(|c| c.is_ascii_digit() || *c == b'.')
                 .count();
-            let (value, rest) = self.0.split_at(n);
+            let mut end = n;
+            if self.0[n..].starts_with(['e', 'E']) {
+                end += 1;
+                if self.0[end..].starts_with(['+', '-']) {
+                    end += 1;
+                }
+                end += self.0[end..].bytes().take_while(u8::is_ascii_digit).count();
+            }
+            let (value, rest) = self.0.split_at(end);
             self.0 = rest;
             value.parse().map_err(|_| "表达式不完整")?
         };
@@ -74,7 +105,7 @@ impl Expr<'_> {
             let op = self.0.chars().next().unwrap_or(' ');
             let power = match op {
                 '+' | '-' => 1,
-                '*' | '/' => 2,
+                '*' | '/' | '%' => 2,
                 '^' => 3,
                 _ => break,
             };
@@ -89,6 +120,7 @@ impl Expr<'_> {
                 '*' => x * y,
                 '^' => x.powf(y),
                 _ if y == 0. => return Err("不能除以零"),
+                '%' => x % y,
                 _ => x / y,
             };
         }
@@ -100,7 +132,13 @@ impl Expr<'_> {
     }
 }
 fn calc(q: &str) -> Result<String, &'static str> {
-    let mut expr = Expr(q);
+    let q = q
+        .replace(['×', '＊'], "*")
+        .replace(['÷', '／'], "/")
+        .replace('π', "pi")
+        .replace('，', ",")
+        .to_ascii_lowercase();
+    let mut expr = Expr(&q);
     let value = expr.parse(0, 0)?;
     if !expr.0.is_empty() {
         return Err("表达式错误");
@@ -132,7 +170,8 @@ pub fn aliases(text: &str) -> Result<std::collections::BTreeMap<String, &str>, S
             || value.chars().any(char::is_control)
             || !(valid(value)
                 || std::path::Path::new(value).is_absolute()
-                || value.starts_with("> "))
+                || value.starts_with("> ")
+                || value.starts_with("= "))
             || out.insert(key.to_lowercase(), value).is_some()
         {
             return Err(format!("无效或重复的快捷命令 / Invalid alias #{}", i + 1));
@@ -331,6 +370,12 @@ pub fn route(raw: &str, cfg: &crate::config::Config) -> Vec<Row> {
             (":calc ", "科学计算 / Calculator"),
             (":unit ", "单位换算 / Units"),
             (":text ", "文本工具 / Text"),
+            (":time ", "时间戳 / Unix time"),
+            (":uuid ", "UUID 生成 / UUID"),
+            (":info ", "系统信息 / System info"),
+            (":color ", "颜色预览 / Color"),
+            (":phrase ", "快捷短语 / Phrases"),
+            (":base ", "进制转换 / Base"),
             (":plug ", "外部插件 / Plugins"),
             (":sys ", "系统工具 / System"),
         ]
@@ -338,16 +383,63 @@ pub fn route(raw: &str, cfg: &crate::config::Config) -> Vec<Row> {
         .map(|(prefix, name)| (name.into(), prefix.into(), Action::Restore(prefix.into())))
         .collect();
     }
-    if let Some(term) = raw.trim_start().strip_prefix(":text") {
+    if let Some(term) = crate::core::arguments(raw, ":info") {
+        return crate::text_tools::info(term);
+    }
+    if let Some(term) = crate::core::arguments(raw, ":phrase") {
+        let filter = term.to_lowercase();
+        let mut rows: Vec<Row> = aliases(&cfg.aliases)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|(key, target)| {
+                let body = target.strip_prefix("= ")?;
+                let text = format!("{key} {body}").to_lowercase();
+                filter
+                    .split_whitespace()
+                    .all(|word| text.contains(word))
+                    .then(|| {
+                        (
+                            body.to_string(),
+                            format!("@{key} · Enter 复制 / Copy"),
+                            Action::Text(body.into()),
+                        )
+                    })
+            })
+            .collect();
+        if rows.is_empty() {
+            rows.push((
+                "快捷短语 / Phrases".into(),
+                "设置 → 快捷命令 · 目标填 = 你好 / Target: = Hello".into(),
+                Action::Ignore,
+            ));
+        }
+        return rows;
+    }
+    if let Some(term) = crate::core::arguments(raw, ":color") {
+        return crate::text_tools::color(term);
+    }
+    if let Some(term) = crate::core::arguments(raw, ":time") {
+        return crate::text_tools::rows(&format!("time{term}"));
+    }
+    if let Some(term) = crate::core::arguments(raw, ":uuid") {
+        return crate::text_tools::rows(&format!("uuid{term}"));
+    }
+    if let Some(term) = crate::core::arguments(raw, ":text") {
         return crate::text_tools::rows(term);
     }
-    if q.starts_with(":unit") || q.starts_with(":calc") {
+    if q.starts_with(":unit")
+        || q.starts_with(":calc")
+        || crate::core::arguments(q, ":base").is_some()
+    {
         if !cfg.calculator {
             return vec![(
                 "计算器已关闭 / Calculator disabled".into(),
                 "设置 → 搜索来源 / Settings → Sources".into(),
                 Action::Ignore,
             )];
+        }
+        if let Some(term) = crate::core::arguments(raw, ":base") {
+            return crate::text_tools::radix(term);
         }
         if let Some(term) = q.strip_prefix(":unit") {
             return crate::units::rows(term);
@@ -369,7 +461,7 @@ pub fn route(raw: &str, cfg: &crate::config::Config) -> Vec<Row> {
     if let Some(term) = q.strip_prefix(":set") {
         return settings_pages(term);
     }
-    if let Some(term) = q.strip_prefix(":win") {
+    if let Some(term) = crate::core::arguments(q, ":win") {
         return crate::switcher::rows(term);
     }
     if let Some(term) = crate::filters::native(q) {
@@ -456,7 +548,9 @@ pub fn route(raw: &str, cfg: &crate::config::Config) -> Vec<Row> {
             if !key.starts_with(&filter) {
                 continue;
             }
-            let action = if target.starts_with("> ") {
+            let action = if let Some(body) = target.strip_prefix("= ") {
+                Action::Text(body.into())
+            } else if target.starts_with("> ") {
                 if cfg.shell {
                     Action::Restore(target.into())
                 } else {
@@ -476,7 +570,8 @@ pub fn route(raw: &str, cfg: &crate::config::Config) -> Vec<Row> {
                     source: crate::core::Source::File,
                 })
             };
-            let note = match action {
+            let note = match &action {
+                Action::Text(body) => format!("复制 / Copy · {body}"),
                 Action::Ignore => format!("已禁用 / Disabled · {target}"),
                 Action::Restore(_) => format!("预览 / Preview · {target}"),
                 _ => target.into(),
@@ -615,7 +710,11 @@ fn calculator() {
     assert_eq!(calc("2^3^2").unwrap(), "512");
     assert_eq!(calc("-2^2+sqrt(9)+sin(pi/2)").unwrap(), "0");
     assert!(calc("sqrt(-1)").is_err());
-    assert!(calc("sin(π)").is_err());
+    assert_eq!(calc("cos(π)").unwrap(), "-1");
+    assert_eq!(calc("hypot(3,4)+log(8,2)+1e2%9").unwrap(), "9");
+    assert_eq!(calc("min(2×3，pow(2,3))").unwrap(), "6");
+    assert!(calc("log(2,1)").is_err());
+    assert!(calc("1%0").is_err());
     assert!(valid("https://example.org/中文"));
     assert!(!valid("file:///x"));
     assert!(!valid("https://"));
@@ -681,4 +780,33 @@ fn command_route() {
         matches!(&route("> echo  \"test\"",&cfg)[0].2,Action::Cmd(cmd,false) if cmd=="echo  \"test\"")
     );
     assert!(matches!(route("reindex", &cfg)[0].2, Action::Rebuild));
+}
+
+#[test]
+fn productivity_routes() {
+    let cfg = crate::config::Config {
+        aliases: "hello = > echo Hello 世界\nlink = https://example.org\nweb https://example.org"
+            .into(),
+        ..Default::default()
+    };
+    cfg.validate().unwrap();
+    for q in ["@hello", ":phrase 世界 Hello"] {
+        assert!(matches!(&route(q,&cfg)[0].2,Action::Text(body) if body=="> echo Hello 世界"));
+    }
+    assert_eq!(route(":phrase", &cfg).len(), 2);
+    assert!(matches!(&route("@link", &cfg)[0].2, Action::Text(_)));
+    assert_eq!(route(":base 0xff", &cfg)[0].0, "255");
+    let disabled = crate::config::Config {
+        calculator: false,
+        ..Default::default()
+    };
+    assert!(matches!(route(":base 42", &disabled)[0].2, Action::Ignore));
+    assert_eq!(route(":uuid 5", &cfg).len(), 5);
+    assert_eq!(route(":time 0ms", &cfg)[0].0, "1970-01-01 00:00:00.000 UTC");
+    assert_eq!(route(":info CPU", &cfg).len(), 1);
+    assert!(matches!(route(":info RAM", &cfg)[0].2, Action::Text(_)));
+    assert!(matches!(
+        route(":color #f00", &cfg)[0].2,
+        Action::Swatch(_, 255)
+    ));
 }

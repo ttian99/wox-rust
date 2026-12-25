@@ -116,9 +116,16 @@ Wox Rust 标准版 1.2.0 · Windows x64
   :bm 关键词         按需搜索本机 Chrome 和 Edge 书签，缓存约一分钟，需开启链接搜索。
   :dir              列出快捷命令中的目录。设置 → 快捷命令添加 work 目录后可用 cd @work 浏览或 @work\src 打开子目录。
   :clip *           查看置顶项。Ctrl+D 切换置顶，Ctrl+Delete 删除。隐私页可开 Ctrl+Alt+V，按分钟过期（0 关闭，置顶免过期），按 EXE 名排除（分号分隔）。启用本地加密后以当前账户 DPAPI 保存，关闭加密即删除密文，关闭历史同时清空内存。
+  :base 0xFF        同时查看十、十六、二、八进制。
+  :time             当前秒、毫秒和 UTC，可输入 :time 1ms 或 UTC 日期时间。
+  :uuid 5           生成 5 个 UUID，单次最多 10 个。
+  :color #2374cf    HEX、RGB、HSL 颜色预览与转换。
+  :info             查看 CPU、内存、运行时间和主屏分辨率。
+  :win 关键词        按标题、进程文件名、PID 查找窗口并切换。
+  :phrase           在快捷命令中将目标设为“= 文本”，通过 @别名 或 :phrase 复制。配置按明文导出，请勿保存密码。
   :calc sqrt(9)+2^3 科学计算，三角函数使用弧度。
-  :unit 1 km to m   换算长度、质量、温度、时间和容量。
-  :text             选择 uuid、time、b64、un64、url、unurl。例子有 :text time 1700000000 和 :text b64 你好。
+  :unit 1 km to m   换算长度、质量、温度、时间、容量、面积、体积和速度。
+  :text             选择 uuid、time、b64、un64、b64url、un64url、url、unurl、form、unform。例子有 :text time 1700000000 和 :text b64 你好。
   :plug echo 你好    设置 → 插件添加并启用可信 EXE 后，回车运行，选中结果回车复制。默认无插件，配置不随导出迁移。
                      插件以当前用户权限运行，无沙箱。等待上限 3 秒，输出上限 64 KiB。开发协议见仓库 docs/plugins.md。
 

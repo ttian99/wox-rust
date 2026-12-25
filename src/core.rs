@@ -29,6 +29,7 @@ pub enum Action {
     Exit,
     Cmd(String, bool),
     Text(String),
+    Swatch(String, u32),
     Browse(String),
     Ignore,
     Restore(String),
