@@ -1,6 +1,8 @@
 # 更新日志
 
-## v1.3.0（发布候选版）
+## [v1.3.0](https://github.com/ttian99/wox-rust/releases/tag/v1.3.0)
+
+**Windows x64** · [ZIP 免安装版](https://github.com/ttian99/wox-rust/releases/download/v1.3.0/WoxRust-1.3.0-windows-x64.zip) · [MSI 安装版](https://github.com/ttian99/wox-rust/releases/download/v1.3.0/WoxRust-1.3.0-windows-x64.msi) · [完整变更](https://github.com/ttian99/wox-rust/compare/v1.2.0...v1.3.0)
 
 - 剪贴板历史支持置顶、预览、过期清理、来源排除和可选的 Ctrl+Alt+V。默认关闭，按需开启 Windows 当前账户加密保存。
 - Ctrl+Enter 可向标准 EDIT 控件直接插入纯文本。切换窗口时校验目标进程，避免向错误窗口发送输入。

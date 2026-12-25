@@ -1,6 +1,6 @@
 # Wox Rust
 
-**[下载 v1.2.0](https://github.com/ttian99/wox-rust/releases/tag/v1.2.0)** · Windows x64 · 解压后约 2.73 MiB · [更新日志](CHANGELOG.md) · [MIT](LICENSE)
+**[下载 v1.3.0](https://github.com/ttian99/wox-rust/releases/tag/v1.3.0)** · Windows x64 · 解压后约 2.82 MiB · [更新日志](CHANGELOG.md) · [MIT](LICENSE)
 
 Windows x64 上的轻量启动器，使用 Rust 和原生 Win32 界面实现。按 **Ctrl + Alt + Space** 唤起搜索框，输入程序名、拼音或文件名，回车打开。输入中文冒号 `：` 或英文冒号 `:` 可以浏览全部快捷入口。
 
@@ -13,24 +13,24 @@ Windows x64 上的轻量启动器，使用 Rust 和原生 Win32 界面实现。�
 
 ## 下载与升级
 
-| 下载 v1.2.0 | 启动方法 | 校验文件 |
+| 下载 v1.3.0 | 启动方法 | 校验文件 |
 | --- | --- | --- |
-| [ZIP 免安装版](https://github.com/ttian99/wox-rust/releases/download/v1.2.0/WoxRust-1.2.0-windows-x64.zip) | 完整解压到固定目录，运行 `wox-rust.exe`。 | [ZIP SHA-256](https://github.com/ttian99/wox-rust/releases/download/v1.2.0/WoxRust-1.2.0-windows-x64.zip.sha256) |
-| [MSI 安装版](https://github.com/ttian99/wox-rust/releases/download/v1.2.0/WoxRust-1.2.0-windows-x64.msi) | 安装到当前用户目录，从开始菜单打开 **Wox Rust**。 | [MSI SHA-256](https://github.com/ttian99/wox-rust/releases/download/v1.2.0/WoxRust-1.2.0-windows-x64.msi.sha256) |
+| [ZIP 免安装版](https://github.com/ttian99/wox-rust/releases/download/v1.3.0/WoxRust-1.3.0-windows-x64.zip) | 完整解压到固定目录，运行 `wox-rust.exe`。 | [ZIP SHA-256](https://github.com/ttian99/wox-rust/releases/download/v1.3.0/WoxRust-1.3.0-windows-x64.zip.sha256) |
+| [MSI 安装版](https://github.com/ttian99/wox-rust/releases/download/v1.3.0/WoxRust-1.3.0-windows-x64.msi) | 安装到当前用户目录，从开始菜单打开 **Wox Rust**。 | [MSI SHA-256](https://github.com/ttian99/wox-rust/releases/download/v1.3.0/WoxRust-1.3.0-windows-x64.msi.sha256) |
 
 **升级前**请退出托盘中的旧实例，并备份 `%LOCALAPPDATA%\WoxRust`。两个版本共用这份数据。ZIP 用户建议解压到新目录，避免残留文件。GitHub 的 **Source code** 压缩包需自行编译。
 
 程序和安装包未签名。可在下载目录执行以下命令，将结果与对应的校验文件比较。
 
 ```powershell
-Get-FileHash .\WoxRust-1.2.0-windows-x64.zip -Algorithm SHA256
+Get-FileHash .\WoxRust-1.3.0-windows-x64.zip -Algorithm SHA256
 ```
 
 首次启动默认显示搜索框，支持拖动空白搜索栏和右键编辑。按 **Ctrl + Alt + Space** 唤起，右键点击搜索框，选择 **设置**。需要拼音搜索时按 **F2** 开启。文件混搜需要另行运行 [Everything](https://www.voidtools.com/) 并将 x64 SDK 的 `Everything64.dll` 放在程序旁边。程序搜索、计算和目录导航可以独立使用。
 
-## v1.3.0 发布候选版
+## v1.3.0 新功能
 
-当前源码已加入剪贴板增强和效率工具。输入 `:` 浏览分组，试试 `: 转换` 筛选命令，或用 `:clip` 搜索已开启的剪贴板历史。上方下载仍为已发布的 v1.2.0。
+本版新增剪贴板增强和效率工具。输入 `:` 浏览分组，试试 `: 转换` 筛选命令，或用 `:clip` 搜索已开启的剪贴板历史。
 
 ![按分组筛选转换命令](docs/images/tool-filter.png)
 
@@ -77,7 +77,7 @@ Get-FileHash .\WoxRust-1.2.0-windows-x64.zip -Algorithm SHA256
 
 ![颜色预览及 HEX、RGB、HSL 转换](docs/images/color-tools.png)
 
-更多例子见[效率工具使用指南](docs/guide.md#productivity)。上述增强尚未包含在 v1.2.0 下载包中。
+更多例子见[效率工具使用指南](docs/guide.md#productivity)。
 
 ## 外观与设置
 
