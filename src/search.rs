@@ -312,13 +312,9 @@ impl Index {
         // Multi-token queries may reorder terms or combine different keys.
         let mut previous = self.previous.borrow_mut();
         let narrow = single && !previous.0.is_empty() && query.starts_with(&previous.0);
-        let count = if narrow {
-            previous.1.len()
-        } else {
-            self.keys.len()
-        };
-        for i in 0..count {
-            let index = if narrow { previous.1[i] } else { i };
+        let cached = if narrow { previous.1.as_slice() } else { &[] };
+        let full_len = if narrow { 0 } else { self.keys.len() };
+        for index in cached.iter().copied().chain(0..full_len) {
             let keys = &self.keys[index];
             if self.masks[index] & required != required {
                 continue;
