@@ -781,12 +781,11 @@ pub unsafe fn dialog(msg: &MSG) -> bool {
         let ctrl = GetKeyState(VK_CONTROL as i32) < 0;
         let alt = GetKeyState(VK_MENU as i32) < 0;
         let shift = GetKeyState(VK_SHIFT as i32) < 0;
+        let editing_shortcut =
+            ctrl && !alt && !shift && matches!(key, VK_S | VK_F | VK_A | VK_X | VK_C | VK_V | VK_Z);
         if (ctrl || alt)
             && (key == VK_SPACE || (VK_0..=VK_9).contains(&key) || (VK_A..=VK_Z).contains(&key))
-            && !(ctrl
-                && !alt
-                && !shift
-                && matches!(key, VK_S | VK_F | VK_A | VK_X | VK_C | VK_V | VK_Z))
+            && !editing_shortcut
         {
             let mut value = String::new();
             if ctrl {
@@ -942,7 +941,7 @@ pub unsafe fn show(owner: HWND) {
             inst,
             null(),
         );
-        view::register(child, id, kind, x, y, width, height, extra);
+        view::register(child, id, kind, (x, y, width, height), extra);
         child
     };
     let label = |zh, english| if en { english } else { zh };
@@ -1403,7 +1402,7 @@ pub unsafe fn show(owner: HWND) {
         32,
         0,
     );
-    add(173, "STATIC", "", 24, 220, 572, 82, SS_OWNERDRAW as u32);
+    add(173, "STATIC", "", 24, 220, 572, 82, SS_OWNERDRAW);
     for (id, title, value) in [
         (
             36,

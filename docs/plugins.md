@@ -1,6 +1,6 @@
 # Wox Rust 外部插件 v1
 
-在仓库根目录运行 `cargo build --locked --example echo`。打开 F1 → 插件，名称填 `echo`，选择仓库下的 `target/debug/examples/echo.exe`，勾选启用，点击添加或更新并保存。输入 `:plug echo 你好：世界`，回车运行，再回车复制返回文本。调试版示例保留 `__timeout` 和 `__large` 两个异常测试输入。示例不随发布包分发。
+在仓库根目录运行 `cargo build --locked --example echo`。右键搜索框，打开设置 → 插件，名称填 `echo`，选择仓库下的 `target/debug/examples/echo.exe`，勾选启用，点击添加或更新并保存。输入 `:plug echo 你好：世界`，回车运行，再回车复制返回文本。调试版示例保留 `__timeout` 和 `__large` 两个异常测试输入。示例不随发布包分发。
 
 插件默认关闭。仅使用可信路径下的可信 EXE。它以当前用户权限运行，可访问文件和网络。Windows 作业对象帮助清理进程，不提供安全沙箱。更改查询会丢弃旧结果，已经开始的外部操作可能继续执行。插件配置留在本机，导出设置时移除。
 

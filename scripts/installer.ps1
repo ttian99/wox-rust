@@ -41,17 +41,24 @@ $sum.Property(15)=10
 $sum.Property(18)='Wox Rust'
 $sum.Persist()
 Invoke-MsiQuery 'CREATE TABLE ~Property~ (~Property~ CHAR(72) NOT NULL, ~Value~ CHAR(0) NOT NULL LOCALIZABLE PRIMARY KEY ~Property~)'
-# Per-user package. A future major upgrade needs a new ProductCode and upgrade sequencing.
+# Keep the UpgradeCode stable and use a new ProductCode for each major upgrade.
 $props=@{
- ProductCode='{0D429563-F5CE-4AB0-97D7-54402DB00B9D}'
+ ProductCode='{0B9B1D07-61B4-4B46-B60D-BB5E6CF81191}'
  UpgradeCode='{C2726377-A029-4502-A022-081DD8A545AA}'
  ProductName='Wox Rust'
  ProductLanguage='1033'
  Manufacturer='Wox Rust'
  ProductVersion=$version
  INSTALLLEVEL='1'
+ SecureCustomProperties='WOXOLDER;WOXNEWER'
 }
 foreach($key in $props.Keys){Add-MsiRow Property 'Property,Value' "'$key','$($props[$key])'"}
+# Remove older versions within the installation transaction. Never remove a newer version.
+Invoke-MsiQuery 'CREATE TABLE ~Upgrade~ (~UpgradeCode~ CHAR(38) NOT NULL, ~VersionMin~ CHAR(20), ~VersionMax~ CHAR(20), ~Language~ CHAR(255), ~Attributes~ LONG NOT NULL, ~Remove~ CHAR(255), ~ActionProperty~ CHAR(72) NOT NULL PRIMARY KEY ~UpgradeCode~, ~VersionMin~, ~VersionMax~, ~Language~, ~Attributes~)'
+Add-MsiRow Upgrade 'UpgradeCode,VersionMax,Attributes,ActionProperty' "'$($props.UpgradeCode)','$version',0,'WOXOLDER'"
+Add-MsiRow Upgrade 'UpgradeCode,VersionMin,Attributes,ActionProperty' "'$($props.UpgradeCode)','$version',2,'WOXNEWER'"
+Invoke-MsiQuery 'CREATE TABLE ~LaunchCondition~ (~Condition~ CHAR(255) NOT NULL, ~Description~ CHAR(255) NOT NULL LOCALIZABLE PRIMARY KEY ~Condition~)'
+Add-MsiRow LaunchCondition 'Condition,Description' "'Installed OR NOT WOXNEWER','A newer version of Wox Rust is already installed.'"
 Invoke-MsiQuery 'CREATE TABLE ~Directory~ (~Directory~ CHAR(72) NOT NULL, ~Directory_Parent~ CHAR(72), ~DefaultDir~ CHAR(255) NOT NULL LOCALIZABLE PRIMARY KEY ~Directory~)'
 Add-MsiRow Directory 'Directory,DefaultDir' "'TARGETDIR','SourceDir'"
 foreach($row in @("'LocalAppDataFolder','TARGETDIR','.'","'Programs','LocalAppDataFolder','Programs'","'INSTALLDIR','Programs','WoxRust'","'ProgramMenuFolder','TARGETDIR','.'")){
@@ -86,7 +93,7 @@ Add-MsiRow Shortcut 'Shortcut,Directory_,Name,Component_,Target,WkDir' "'Launch'
 foreach($table in 'InstallExecuteSequence','AdminExecuteSequence'){
  Invoke-MsiQuery "CREATE TABLE ~$table~ (~Action~ CHAR(72) NOT NULL, ~Condition~ CHAR(255), ~Sequence~ SHORT PRIMARY KEY ~Action~)"
  $actions=if($table -eq 'InstallExecuteSequence'){
- 'CostInitialize FileCost CostFinalize InstallValidate InstallInitialize ProcessComponents UnpublishFeatures RemoveShortcuts RemoveRegistryValues RemoveFiles InstallFiles CreateShortcuts WriteRegistryValues RegisterUser RegisterProduct PublishFeatures PublishProduct InstallFinalize'
+ 'FindRelatedProducts LaunchConditions CostInitialize FileCost CostFinalize InstallValidate InstallInitialize RemoveExistingProducts ProcessComponents UnpublishFeatures RemoveShortcuts RemoveRegistryValues RemoveFiles InstallFiles CreateShortcuts WriteRegistryValues RegisterUser RegisterProduct PublishFeatures PublishProduct InstallFinalize'
  }else{'CostInitialize FileCost CostFinalize InstallValidate InstallInitialize InstallAdminPackage InstallFiles InstallFinalize'}
  $seq=0
  foreach($action in $actions.Split(' ')){

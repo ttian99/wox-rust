@@ -511,10 +511,7 @@ pub(super) unsafe fn register(
     child: HWND,
     id: i32,
     kind: &str,
-    x: i32,
-    y: i32,
-    w: i32,
-    h: i32,
+    (x, y, w, h): (i32, i32, i32, i32),
     style: u32,
 ) {
     ITEMS.with_borrow_mut(|v| {
@@ -910,8 +907,8 @@ unsafe fn list_input(h: HWND, m: u32, a: usize, b: isize) -> bool {
         ReleaseCapture();
         return true;
     }
-    if !matches!(m, WM_MOUSEWHEEL | WM_LBUTTONDOWN | WM_LBUTTONDBLCLK)
-        && !(m == WM_MOUSEMOVE && offset.is_some())
+    if !(matches!(m, WM_MOUSEWHEEL | WM_LBUTTONDOWN | WM_LBUTTONDBLCLK)
+        || m == WM_MOUSEMOVE && offset.is_some())
     {
         return false;
     }

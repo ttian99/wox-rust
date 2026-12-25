@@ -1,4 +1,4 @@
-# Wox Rust 1.0.0 发布与验收
+# Wox Rust 1.0.1 发布与验收
 
 [项目首页](../README.md) · [使用指南](guide.md) · [随包速查](README.txt) · [插件协议](plugins.md) · [进度和实测数据](wox-rust-development-plan.md)
 
@@ -49,4 +49,4 @@ release 脚本从 Cargo.toml 读取版本并校验 EXE 版本资源。target/pac
 
 ## 版本维护
 
-正式版本使用三段数字。修改 Cargo.toml 时同步更新 Cargo.lock、使用说明及 verify-window.ps1 单独运行时的默认路径。MSI 当前是首发包。下一次大版本升级需要新 ProductCode、相同 UpgradeCode 和升级检测及移除旧版的安装序列，现有包不提供跨版本自动升级。确认测试通过后将源码和文档提交一次，并在对应提交创建带注释的本地版本标签。二进制发布物留在 target 目录。
+正式版本使用三段数字。修改 Cargo.toml 时同步更新 Cargo.lock、使用说明及 verify-window.ps1 单独运行时的默认路径。MSI 通过 Upgrade 表检测旧版，并在安装事务内移除。更新版本时为新包分配新的 ProductCode，保持 UpgradeCode 一致。安装前退出旧实例。确认测试通过后将源码和文档提交一次，并在对应提交创建带注释的本地版本标签。二进制发布物留在 target 目录。

@@ -1,4 +1,4 @@
-param([string]$Directory="target/package/WoxRust-1.0.0-windows-x64",[switch]$NoSdk)
+param([string]$Directory="target/package/WoxRust-1.0.1-windows-x64",[switch]$NoSdk)
 $ErrorActionPreference='Stop'
 Set-Location "$PSScriptRoot/.."
 Add-Type @"
@@ -12,6 +12,7 @@ public static class M0Window {
  [DllImport("user32")] public static extern bool PostMessageW(IntPtr h,uint m,IntPtr a,IntPtr b);
  [DllImport("user32")] public static extern IntPtr GetDlgItem(IntPtr h,int id);
  [DllImport("user32",CharSet=CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr h,uint msg,IntPtr a,string b);
+ [DllImport("user32")] public static extern uint GetDpiForWindow(IntPtr h);
  [DllImport("user32")] public static extern bool GetWindowRect(IntPtr h,[Out] int[] rc);
  [DllImport("user32")] public static extern bool IsWindowVisible(IntPtr h);
 }
@@ -37,6 +38,12 @@ try{
  $second=Start-Process $exe -WindowStyle Hidden -PassThru
  if(!$second.WaitForExit(3000) -or $second.ExitCode -ne 3){throw 'Single-instance check failed'}
  'Single instance OK'
+ # Startup now opens the launcher. Normalize its state before testing the hotkey.
+ if([M0Window]::IsWindowVisible($h)){
+  [void][M0Window]::PostMessageW($h,0x312,1,0)
+  Start-Sleep -Milliseconds 250
+  if([M0Window]::IsWindowVisible($h)){throw 'Startup toggle failed'}
+ }
  foreach($expected in $true,$false){
   [void][M0Window]::PostMessageW($h,0x312,1,0)
   Start-Sleep -Milliseconds 250
@@ -87,7 +94,7 @@ try{
     Start-Sleep -Milliseconds 800
     [void][M0Window]::GetWindowRect($h,$rc)
     if($rc[3]-$rc[1] -le $before){throw "Missing Everything rows"}
-    [void][M0Window]::PostMessageW($h,517,0,(($before*2/3 -as [int]) * 65536 + 30))
+    [void][M0Window]::PostMessageW($h,517,0,(([int](85*[M0Window]::GetDpiForWindow($h)/96)) * 65536 + 30))
     Start-Sleep -Milliseconds 250
     if([M0Window]::SendMessage($edit,14,0,$null).ToInt32() -ne 0){throw "Menu failed"}
     [void][M0Window]::PostMessageW($edit,256,27,0)
