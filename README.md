@@ -1,5 +1,7 @@
 # Wox Rust
 
+**[下载 v1.1.0](https://github.com/ttian99/wox-rust/releases/tag/v1.1.0)** · Windows x64 · 解压后约 2.69 MiB · [更新日志](CHANGELOG.md) · [MIT](LICENSE)
+
 Windows x64 上的轻量启动器，使用 Rust 和原生 Win32 界面实现。按 **Ctrl + Alt + Space** 唤起搜索框，输入程序名、拼音或文件名，回车打开。输入中文冒号 `：` 或英文冒号 `:` 可以浏览全部快捷入口。
 
 <picture>
@@ -7,21 +9,31 @@ Windows x64 上的轻量启动器，使用 Rust 和原生 Win32 界面实现。�
   <img src="docs/images/commands-light.png" alt="Wox Rust 快捷入口，显示目录导航、收藏、常用程序和剪贴板等命令" width="800">
 </picture>
 
-[使用指南](docs/guide.md) · [插件开发](docs/plugins.md) · [构建与发布](docs/release.md) · [开发记录](docs/wox-rust-development-plan.md)
+[使用指南](docs/guide.md) · [插件开发](docs/plugins.md) · [构建与发布](docs/release.md) · [开发计划与实测](docs/p10-p19.md)
 
-## 开始使用
+## 下载与升级
 
-| 手头的文件 | 启动方法 |
-| --- | --- |
-| `WoxRust-1.0.1-windows-x64.zip` | 将全部文件解压到固定目录，双击 `wox-rust.exe`。 |
-| `WoxRust-1.0.1-windows-x64.msi` | 安装到当前用户目录，从开始菜单启动 **Wox Rust**。 |
-| Git 仓库或 GitHub 的 **Download ZIP** | 这是源代码，按下方步骤编译。 |
+| 下载 v1.1.0 | 启动方法 | 校验文件 |
+| --- | --- | --- |
+| [ZIP 免安装版](https://github.com/ttian99/wox-rust/releases/download/v1.1.0/WoxRust-1.1.0-windows-x64.zip) | 完整解压到固定目录，运行 `wox-rust.exe`。 | [ZIP SHA-256](https://github.com/ttian99/wox-rust/releases/download/v1.1.0/WoxRust-1.1.0-windows-x64.zip.sha256) |
+| [MSI 安装版](https://github.com/ttian99/wox-rust/releases/download/v1.1.0/WoxRust-1.1.0-windows-x64.msi) | 安装到当前用户目录，从开始菜单打开 **Wox Rust**。 | [MSI SHA-256](https://github.com/ttian99/wox-rust/releases/download/v1.1.0/WoxRust-1.1.0-windows-x64.msi.sha256) |
 
-[下载 v1.0.1](https://github.com/ttian99/wox-rust/releases/tag/v1.0.1)。安装包和程序尚未签名。两种安装方式共用本机用户数据，切换前请先退出托盘中的旧实例。
+**升级前**请退出托盘中的旧实例，并备份 `%LOCALAPPDATA%\WoxRust`。两个版本共用这份数据。ZIP 用户建议解压到新目录，避免残留文件。GitHub 的 **Source code** 压缩包需自行编译。
+
+程序和安装包未签名。可在下载目录执行以下命令，将结果与对应的校验文件比较。
+
+```powershell
+Get-FileHash .\WoxRust-1.1.0-windows-x64.zip -Algorithm SHA256
+```
 
 首次启动默认显示搜索框，支持拖动空白搜索栏和右键编辑。按 **Ctrl + Alt + Space** 唤起，右键点击搜索框，选择 **设置**。需要拼音搜索时按 **F2** 开启。文件混搜需要另行运行 [Everything](https://www.voidtools.com/) 并将 x64 SDK 的 `Everything64.dll` 放在程序旁边。程序搜索、计算和目录导航可以独立使用。
 
 ## 试一试
+
+输入 `:sys`，按 **Alt + 2** 打开记事本。滚动后，数字快捷键跟随当前可见行。鼠标悬停只改变底色，按回车仍会打开键盘选中项。
+
+![输入 :sys 查找 Windows 系统工具](docs/images/launcher.png)
+
 
 | 在搜索框输入 | 可以做什么 |
 | --- | --- |
@@ -40,7 +52,11 @@ Windows x64 上的轻量启动器，使用 Rust 和原生 Win32 界面实现。�
 
 右键搜索框选择 **设置**，按 **Ctrl + F** 查找选项。外观页提供跟随系统、浅色、深色及 10 种 Wox 风格配色，支持预览和滑块调节。
 
-![v1.0.1 外观设置及主题预览](docs/images/appearance.png)
+- **常规** 可设置显示 1～20 行，选择“记住拖动位置”后，重启也会恢复窗口的相对位置。
+- **外观** 可分别调整标题与路径字号、圆角和透明度。试试自定义颜色 `#142036 #FFFFFF #7CCBFF`，也可以将配色和窗口参数导出成 `.theme.json` 分享。
+- **设置搜索** 输入关键词后按回车定位，按 **F3** 查找下一项，按 **Ctrl + S** 保存。
+
+![v1.1.0 外观设置与配色预览](docs/images/appearance.png)
 
 ## 从源码运行
 
@@ -67,12 +83,22 @@ cargo clippy --locked --all-targets -- -D warnings
 - 剪贴板历史默认关闭。开启后默认保留 30 条文本，可设置为 1–100 条，仅存于内存。退出程序后收藏的剪贴板内容也会清空。
 - CMD 和外部插件会执行本机代码。插件默认未配置，没有沙箱，仅启用可信 EXE。详见[插件协议和示例](docs/plugins.md)。
 
+<details>
+<summary>查看隐私与历史设置</summary>
+
+“清空历史”仅移除查询和启动记录，查询词仍可能保存在学习排序中。可单独清除学习排序，或按 **F7** 一起清理。收藏和置顶将保留。
+
+![历史、学习排序和剪贴板的独立清理入口](docs/images/privacy.png)
+
+</details>
+
 ## 代码入口
 
 | 目录或文件 | 职责 |
 | --- | --- |
 | [src/ui.rs](src/ui.rs) · [src/panel.rs](src/panel.rs) | 窗口、输入法、结果绘制和键鼠操作 |
 | [src/search.rs](src/search.rs) · [src/worker.rs](src/worker.rs) | 程序匹配、后台索引、文件查询和图标缓存 |
+| [src/settings.rs](src/settings.rs) · [src/settings_view.rs](src/settings_view.rs) | 设置交互、布局和主题预览 |
 | [src/config.rs](src/config.rs) · [src/records.rs](src/records.rs) | 配置读写、历史、收藏和排序偏好 |
 | [examples/echo.rs](examples/echo.rs) | 可独立编译的示例插件 |
 | [scripts](scripts/) | 构建、打包、性能测量和桌面回归 |

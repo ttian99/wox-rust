@@ -1,4 +1,4 @@
-# Wox Rust 1.1.0 候选版发布与验收
+# Wox Rust 1.1.0 发布与验收
 
 [项目首页](../README.md) · [使用指南](guide.md) · [随包速查](README.txt) · [插件协议](plugins.md) · [进度和实测数据](p10-p19.md)
 
