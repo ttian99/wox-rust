@@ -1,6 +1,6 @@
 # Wox Rust 1.0.0 发布与验收
 
-[使用说明](README.txt) · [插件协议](plugins.md) · [进度和实测数据](wox-rust-development-plan.md)
+[项目首页](../README.md) · [使用指南](guide.md) · [随包速查](README.txt) · [插件协议](plugins.md) · [进度和实测数据](wox-rust-development-plan.md)
 
 ## 选择安装方式
 
@@ -16,7 +16,18 @@
 
 ## 构建环境
 
-在 Windows x64 交互桌面上使用 PowerShell 7、Rust MSVC 工具链、微软 C++ 构建工具、makecab 和 Windows Installer。离线构建需要已缓存的 Cargo.lock 依赖及 Rust 许可文件。准备 target/sdk/dll/Everything64.dll 和 target/sdk/src/Everything.c。脚本会校验 SDK DLL 和第三方许可。完整测试需要运行 Everything 并允许索引测试目录，退出已有 Wox Rust，释放默认热键。
+在 Windows x64 交互桌面上使用 PowerShell 7、Rust MSVC 工具链、微软 C++ 构建工具、makecab 和 Windows Installer。离线构建需要已缓存的 Cargo.lock 依赖及 Rust 许可文件。从 [Everything SDK](https://www.voidtools.com/support/everything/sdk/) 准备 `target/sdk/dll/Everything64.dll` 和 `target/sdk/src/Everything.c`。脚本会校验 SDK DLL 和第三方许可。完整测试需要运行 Everything 并允许索引测试目录，退出已有 Wox Rust，释放默认热键。
+
+## 首次准备依赖
+
+在仓库根目录运行以下命令。联网获取依赖后，后面的发布脚本会使用本地缓存和仓库锁文件。
+
+```powershell
+cargo fetch --locked --target x86_64-pc-windows-msvc
+Get-FileHash .\target\sdk\dll\Everything64.dll -Algorithm SHA256
+```
+
+核对 DLL 的摘要与 [release.ps1](../scripts/release.ps1) 中固定的版本一致。只想运行启动器时可跳过 SDK 布置和打包步骤，参考[源码运行](../README.md#从源码运行)。
 
 ## 从仓库根目录执行
 
