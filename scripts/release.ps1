@@ -12,6 +12,7 @@ if($LASTEXITCODE){throw 'Build failed'}
 $dll='target/sdk/dll/Everything64.dll'
 if((Get-FileHash $dll).Hash -ne '81B5BE18126ACD2C2B913F8F4A821E476B18393CDD3DEBD03387C50AFD8DB88F'){throw 'SDK changed: check binary and license before packaging'}
 Copy-Item target/release/wox-rust.exe,$dll,docs/README.txt $dir -Force
+Copy-Item LICENSE "$dir/LICENSE.txt" -Force
 $notices=@(
  'Wox Rust | third-party notices'
  'Everything SDK (voidtools) https://www.voidtools.com/support/everything/sdk/'
@@ -31,7 +32,7 @@ $notices=@(
 )
 ($notices -join "`n`n")|Set-Content "$dir/THIRD-PARTY.txt" -Encoding utf8
 $items=@(Get-ChildItem $dir -File)
-if($items.Count -ne 4){throw 'Unexpected artifacts in release directory'}
+if($items.Count -ne 5){throw 'Unexpected artifacts in release directory'}
 $items | Select-Object Name,Length,@{n='SHA256';e={(Get-FileHash $_.FullName).Hash}}|Export-Csv "$dir.csv"
 Compress-Archive -LiteralPath $items.FullName -DestinationPath "$dir.zip" -Force
 $hash=(Get-FileHash "$dir.zip").Hash

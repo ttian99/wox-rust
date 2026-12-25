@@ -70,3 +70,9 @@ cargo clippy --locked --all-targets -- -D warnings
 | [src/config.rs](src/config.rs) · [src/records.rs](src/records.rs) | 配置读写、历史、收藏和排序偏好 |
 | [examples/echo.rs](examples/echo.rs) | 可独立编译的示例插件 |
 | [scripts](scripts/) | 构建、打包、性能测量和桌面回归 |
+
+## 许可证
+
+Wox Rust 采用 [MIT 许可证](LICENSE)。Copyright © 2026 ttian99。
+
+第三方依赖和随包组件遵循各自的许可条款，详见发布包中的 `THIRD-PARTY.txt` 和 [pinyin 许可文件](vendor/pinyin-0.10.0/LICENSE)。
