@@ -49,11 +49,24 @@ fn add(out: &mut Entries, path: &Path, source: Source) {
                 if t.is_absolute() && !t.exists() {
                     return;
                 }
-                alias = t
-                    .file_stem()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .into_owned();
+                // Keep the absolute alias only for plain links. Launch via the original id.
+                buf.fill(0);
+                let no_args = link.GetArguments(&mut buf).is_ok() && buf[0] == 0;
+                buf.fill(0);
+                let plain = t.is_absolute()
+                    && t.extension().is_some_and(|x| x.eq_ignore_ascii_case("exe"))
+                    && no_args
+                    && link.GetWorkingDirectory(&mut buf).is_ok()
+                    && buf[0] == 0;
+                if plain {
+                    alias = target;
+                } else {
+                    alias = t
+                        .file_stem()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned();
+                }
             }
         }
     }

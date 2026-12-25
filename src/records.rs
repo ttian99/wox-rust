@@ -11,6 +11,7 @@ pub struct Records {
     pub recent: Vec<String>,
     pub counts: HashMap<String, i32>,
     pub favorites: std::collections::BTreeMap<String, String>,
+    pub hidden: std::collections::BTreeMap<String, String>,
     pub pins: HashMap<String, String>,
     pub disabled: bool,
     writer: Option<(Sender<Change>, thread::JoinHandle<()>)>,
@@ -19,6 +20,7 @@ enum Change {
     Use(String, String, String),
     Favorite(String, Option<String>),
     Pin(String, Option<String>),
+    Hidden(String, Option<String>),
     Disable(bool),
     ClearHistory,
     ClearRanking,
@@ -53,6 +55,7 @@ CREATE TABLE IF NOT EXISTS history(n INTEGER PRIMARY KEY,q TEXT UNIQUE);
 CREATE TABLE IF NOT EXISTS choices(q TEXT PRIMARY KEY,id TEXT);
 CREATE TABLE IF NOT EXISTS counts(id TEXT PRIMARY KEY,n INTEGER);
 CREATE TABLE IF NOT EXISTS favorites(id TEXT PRIMARY KEY,name TEXT);
+CREATE TABLE IF NOT EXISTS hidden(id TEXT PRIMARY KEY,name TEXT);
 CREATE TABLE IF NOT EXISTS pins(q TEXT PRIMARY KEY,id TEXT);
 CREATE TABLE IF NOT EXISTS preferences(k TEXT PRIMARY KEY,v INTEGER);
 PRAGMA user_version=1;COMMIT;",
@@ -69,7 +72,10 @@ fn apply(db: &mut Connection, c: Change) -> Result<()> {
             t.execute("DELETE FROM launches WHERE n NOT IN (SELECT n FROM launches ORDER BY n DESC LIMIT 20)",[])?;
             if !q.is_empty() {
                 t.execute("INSERT OR REPLACE INTO history(q) VALUES(?)", [&q])?;
-                t.execute("INSERT OR REPLACE INTO choices VALUES(?,?)", params![q, id])?;
+                t.execute(
+                    "INSERT OR REPLACE INTO choices VALUES(?,?)",
+                    params![keyword(&q), id],
+                )?;
                 t.execute("DELETE FROM history WHERE n NOT IN (SELECT n FROM history ORDER BY n DESC LIMIT 200)",[])?;
                 t.execute(
                     "DELETE FROM choices WHERE rowid NOT IN (SELECT rowid FROM choices ORDER BY rowid DESC LIMIT 200)",
@@ -90,6 +96,15 @@ fn apply(db: &mut Connection, c: Change) -> Result<()> {
         Change::Favorite(id, None) => {
             t.execute("DELETE FROM favorites WHERE id=?", [id])?;
         }
+        Change::Hidden(id, Some(name)) => {
+            t.execute(
+                "INSERT OR REPLACE INTO hidden VALUES(?,?)",
+                params![id, name],
+            )?;
+        }
+        Change::Hidden(id, None) => {
+            t.execute("DELETE FROM hidden WHERE id=?", [id])?;
+        }
         Change::Pin(q, Some(id)) => {
             t.execute("INSERT OR REPLACE INTO pins VALUES(?,?)", params![q, id])?;
         }
@@ -106,6 +121,12 @@ fn apply(db: &mut Connection, c: Change) -> Result<()> {
         Change::ClearRanking => t.execute_batch("DELETE FROM choices;DELETE FROM counts;")?,
     }
     t.commit()
+}
+pub fn keyword(q: &str) -> String {
+    q.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
 }
 fn private(q: &str) -> bool {
     let lower = q.trim().to_lowercase();
@@ -128,7 +149,7 @@ impl Records {
             .collect::<Result<_>>()?;
         let choices = db
             .prepare("SELECT q,id FROM choices ORDER BY rowid DESC LIMIT 200")?
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .query_map([], |r| Ok((keyword(&r.get::<_, String>(0)?), r.get(1)?)))?
             .collect::<Result<_>>()?;
         let counts = db
             .prepare("SELECT id,n FROM counts")?
@@ -136,6 +157,10 @@ impl Records {
             .collect::<Result<_>>()?;
         let favorites = db
             .prepare("SELECT id,name FROM favorites")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_>>()?;
+        let hidden = db
+            .prepare("SELECT id,name FROM hidden")?
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<Result<_>>()?;
         let pins = db
@@ -162,6 +187,7 @@ impl Records {
             choices,
             counts,
             favorites,
+            hidden,
             pins,
             disabled,
             writer: Some((tx, join)),
@@ -189,8 +215,9 @@ impl Records {
             self.recent.retain(|x| *x != q);
             self.recent.insert(0, q.clone());
             self.recent.truncate(200);
-            self.choices.retain(|(key, _)| key != &q);
-            self.choices.insert(0, (q.clone(), id.into()));
+            let normalized = keyword(&q);
+            self.choices.retain(|(key, _)| key != &normalized);
+            self.choices.insert(0, (normalized, id.into()));
             self.choices.truncate(200);
         }
         let count = self.counts.entry(id.into()).or_default();
@@ -201,9 +228,10 @@ impl Records {
         if self.disabled {
             None
         } else {
+            let normalized = keyword(q);
             self.choices
                 .iter()
-                .find(|(key, _)| key == q.trim())
+                .find(|(key, _)| key == &normalized)
                 .map(|(_, id)| id)
         }
     }
@@ -234,8 +262,20 @@ impl Records {
         };
         self.send(Change::Favorite(id, next))
     }
+    pub fn is_hidden(&self, id: &str) -> bool {
+        !self.hidden.is_empty() && self.hidden.contains_key(&id.to_lowercase())
+    }
+    pub fn hide(&mut self, id: &str, name: Option<String>) {
+        let key = id.to_lowercase();
+        if let Some(n) = &name {
+            self.hidden.insert(key.clone(), n.clone());
+        } else {
+            self.hidden.remove(&key);
+        }
+        self.send(Change::Hidden(key, name))
+    }
     pub fn pin(&mut self, q: &str, id: &str) {
-        let q = q.trim().to_lowercase();
+        let q = keyword(q);
         let next = if self.pins.get(&q).is_some_and(|x| x == id) {
             self.pins.remove(&q);
             None
@@ -281,17 +321,23 @@ fn restart() {
         assert_eq!(r.preferred(" ok ").unwrap(), "second");
         assert_eq!(r.counts["id"], 1);
         assert_eq!(r.pins["ok"], "id");
+        r.hide("APP", Some("Test".into()));
+        r.record("Test  QUERY", "test");
         r.clear_history();
         r.record("next", "new");
     }
     {
         let mut r = load();
         assert_eq!(r.recent, ["next"]);
+        assert!(r.is_hidden("app"));
+        assert_eq!(r.preferred(" test query ").unwrap(), "test");
+        r.hide("app", None);
         assert_eq!(r.preferred("ok").unwrap(), "second");
         r.clear_ranking();
     }
     {
         let mut r = load();
+        assert!(r.hidden.is_empty());
         assert!(r.preferred("ok").is_none() && r.counts.is_empty());
         assert_eq!(r.recent, ["next"]);
         assert_eq!(r.launches[0].0, "new");

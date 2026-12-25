@@ -35,6 +35,8 @@ pub enum Action {
     ClipEdit(String, bool),
     Favorite(App),
     Pin(String),
+    Hide(App),
+    Unhide(String),
     Copy(App),
     Locate(App),
     PromptArgs(App),

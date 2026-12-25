@@ -77,14 +77,26 @@ impl Key {
         })
     }
 }
+fn pinyin_boundary(a: char, b: char) -> bool {
+    let han = |c| matches!(c, '一'..='鿿');
+    (han(a) && b.is_ascii_alphabetic()) || (han(b) && a.is_ascii_alphabetic())
+}
 fn combined(keys: &[Key], terms: &[&str], index: usize) -> Option<Hit> {
     let mut marks = Vec::new();
     let mut total = 0;
+    let mut penalty = 0;
+    let mut next = usize::MAX;
     for term in terms.iter().rev() {
         let hit = keys
             .iter()
             .filter_map(|k| k.score(term, index))
             .max_by_key(|hit| hit.score)?;
+        if let (Some(first), Some(last)) = (hit.marks.first(), hit.marks.last()) {
+            if *last >= next {
+                penalty += 45;
+            }
+            next = *first;
+        }
         total += hit.score;
         marks.extend(hit.marks);
     }
@@ -92,9 +104,26 @@ fn combined(keys: &[Key], terms: &[&str], index: usize) -> Option<Hit> {
     marks.dedup();
     Some(Hit {
         index,
-        score: (total / terms.len() as i32).min(660) - 35,
+        score: (total / terms.len() as i32).min(660) - 35 - penalty.min(135),
         marks,
     })
+}
+// One edit or one neighbouring swap, only for short ASCII words.
+fn typo(a: &[u8], b: &[u8]) -> bool {
+    if a.len().abs_diff(b.len()) > 1 {
+        return false;
+    }
+    let (a, b) = if a.len() > b.len() { (b, a) } else { (a, b) };
+    let n = a.iter().zip(b).take_while(|(x, y)| x == y).count();
+    if a.len() != b.len() {
+        return a[n..] == b[n + 1..];
+    }
+    n < a.len()
+        && (a[n + 1..] == b[n + 1..]
+            || (n + 1 < a.len()
+                && a[n] == b[n + 1]
+                && a[n + 1] == b[n]
+                && a[n + 2..] == b[n + 2..]))
 }
 impl Index {
     pub fn new(apps: Vec<App>, pinyin: bool) -> Self {
@@ -137,9 +166,36 @@ impl Index {
                         penalty: 125,
                     });
                 }
+                #[cfg(feature = "pinyin")]
+                if pinyin && a.name.ends_with("音乐") {
+                    let mut prefix = String::new();
+                    for ch in a.name.trim_end_matches("音乐").chars() {
+                        if let Some(first) = crate::providers::plain(&ch.to_string())
+                            .to_lowercase()
+                            .chars()
+                            .next()
+                        {
+                            prefix.push(first);
+                        }
+                    }
+                    let n = a.name.chars().count() - 2;
+                    keys.push(Key {
+                        text: format!("{prefix}music"),
+                        map: (0..n).chain([n, n, n + 1, n + 1, n + 1]).collect(),
+                        penalty: 90,
+                    });
+                }
                 if !a.alias.is_empty() {
                     keys.push(Key {
-                        text: a.alias.to_lowercase(),
+                        text: if std::path::Path::new(&a.alias).is_absolute() {
+                            std::path::Path::new(&a.alias)
+                                .file_stem()
+                                .unwrap_or_default()
+                                .to_string_lossy()
+                                .to_lowercase()
+                        } else {
+                            a.alias.to_lowercase()
+                        },
                         map: vec![],
                         penalty: 80,
                     })
@@ -197,7 +253,21 @@ impl Index {
         if query.is_empty() {
             return vec![];
         }
-        let terms: Vec<_> = query.split_whitespace().collect();
+        let mut terms = Vec::new();
+        for word in query.split_whitespace() {
+            let mut start = 0;
+            let mut prev = ' ';
+            for (i, c) in word.char_indices() {
+                if pinyin_boundary(prev, c) {
+                    terms.push(&word[start..i]);
+                    start = i;
+                }
+                prev = c;
+            }
+            terms.push(&word[start..]);
+        }
+        let single = terms.len() == 1;
+        terms.dedup();
         let required = terms.iter().fold(0, |m, t| m | mask(t));
         // Every supported match is a subsequence of one of the keys.
         // Reject impossible final tokens before allocating highlight positions.
@@ -206,7 +276,7 @@ impl Index {
         // Extending one token can only remove matches, including subsequences.
         // Multi-token queries may reorder terms or combine different keys.
         let mut previous = self.previous.borrow_mut();
-        let narrow = terms.len() == 1 && !previous.0.is_empty() && query.starts_with(&previous.0);
+        let narrow = single && !previous.0.is_empty() && query.starts_with(&previous.0);
         let count = if narrow {
             previous.1.len()
         } else {
@@ -233,7 +303,7 @@ impl Index {
                 .filter_map(|k| k.score(&query, index))
                 .max_by_key(|h| h.score)
                 .or_else(|| {
-                    if terms.len() > 1 {
+                    if !single {
                         combined(keys, &terms, index)
                     } else {
                         None
@@ -245,11 +315,32 @@ impl Index {
         }
 
         previous.1.clear();
-        if terms.len() == 1 && hits.len() <= 2048 {
-            previous.0 = query;
+        if single && hits.len() <= 2048 {
+            previous.0.clone_from(&query);
             previous.1.extend(hits.iter().map(|h| h.index));
         } else {
             previous.0.clear();
+        }
+        // Typo matches are not monotonic, so never include them in the prefix cache.
+        if (4..=32).contains(&query.len())
+            && query.bytes().all(|c| c.is_ascii_alphabetic())
+            && !hits.iter().any(|h| h.score >= 500)
+        {
+            let existing: std::collections::HashSet<_> = hits.iter().map(|h| h.index).collect();
+            for (index, keys) in self.keys.iter().enumerate() {
+                if keys[0]
+                    .text
+                    .split_ascii_whitespace()
+                    .any(|word| word.is_ascii() && typo(query.as_bytes(), word.as_bytes()))
+                    && !existing.contains(&index)
+                {
+                    hits.push(Hit {
+                        index,
+                        score: 210,
+                        marks: vec![],
+                    });
+                }
+            }
         }
         hits
     }
@@ -379,6 +470,43 @@ mod tests {
         assert_eq!(idx.find("editor studio")[0].index, 0);
         assert!(idx.find("code absent").is_empty());
         assert_eq!(idx.find("vs code")[0].index, 0);
+    }
+    #[test]
+    #[cfg(feature = "pinyin")]
+    fn quality_matrix() {
+        let names = [
+            "微信",
+            "网易云音乐",
+            "Visual Studio Code",
+            "Chrome",
+            "Chromium",
+            "Chrome Beta",
+        ];
+        let build = || Index::new(names.iter().map(|n| app(n)).collect(), true);
+        let idx = build();
+        for (n, qs) in [
+            (0, &["wx", "weixin", "wei x", "微xin", "wei信", "微 微"][..]),
+            (1, &["w y y", "wyymusic", "网易yun音乐"]),
+            (2, &["vsc", "VISUAL  code", "code studio"]),
+            (
+                3,
+                &["chrom", "chorme", "chrome", "chreme", "chome", "chroome"],
+            ),
+        ] {
+            for q in qs {
+                let hits = idx.find(q);
+                assert_eq!(hits.first().map(|h| h.index), Some(n), "{q}");
+                assert_eq!(
+                    hits.iter().map(|h| h.index).collect::<Vec<_>>(),
+                    build().find(q).iter().map(|h| h.index).collect::<Vec<_>>(),
+                    "{q}"
+                );
+                assert!(hits[0].marks.iter().all(|&i| i < names[n].chars().count()));
+            }
+        }
+        assert!(idx.find("chor").is_empty());
+        assert!(idx.find("chxxme").is_empty());
+        assert!(idx.find("xwx").is_empty());
     }
     #[test]
     fn benchmark() {

@@ -61,7 +61,7 @@ impl Panel {
                 break;
             }
             for (id, name) in pair.into_iter().flatten() {
-                if !seen.insert(id.to_lowercase()) {
+                if self.records.is_hidden(id) || !seen.insert(id.to_lowercase()) {
                     continue;
                 }
                 let favorite = self.records.favorites.contains_key(id);
@@ -115,6 +115,7 @@ impl Panel {
                 })
                 .collect()
         };
+        apps.retain(|a| !self.records.is_hidden(&a.id));
         apps.retain(|a| {
             a.name.to_lowercase().contains(&filter) || a.id.to_lowercase().contains(&filter)
         });
@@ -193,6 +194,29 @@ impl Panel {
             }
         } else if q.is_empty() {
             self.home_rows()
+        } else if let Some(filter) = crate::core::arguments(q, ":hidden") {
+            let filter = filter.trim().to_lowercase();
+            let mut rows: Vec<_> = self
+                .records
+                .hidden
+                .iter()
+                .filter(|(id, name)| id.contains(&filter) || name.to_lowercase().contains(&filter))
+                .map(|(id, name)| {
+                    (
+                        format!("恢复 / Restore · {name}"),
+                        id.clone(),
+                        Action::Unhide(id.clone()),
+                    )
+                })
+                .collect();
+            if rows.is_empty() {
+                rows.push((
+                    "没有隐藏项 / No hidden matches".into(),
+                    String::new(),
+                    Action::Ignore,
+                ));
+            }
+            rows
         } else if let Some(filter) = crate::core::arguments(q, ":clip") {
             self.clips.rows(filter, self.cfg.clips)
         } else if q.eq_ignore_ascii_case("b") || q.starts_with("b ") || q.starts_with("B ") {
@@ -269,7 +293,6 @@ impl Panel {
         } else {
             None
         };
-        let mut seen = std::collections::HashSet::new();
         self.rows_data.clear();
         self.hits = if self.cfg.programs && crate::filters::request(q).is_none() {
             crate::worker::guarded(|| self.idx.candidates(&self.query.raw)).unwrap_or_default()
@@ -277,17 +300,42 @@ impl Panel {
             vec![]
         };
         let programs = &self.idx.apps;
-        if !self.files.is_empty() {
-            for hit in &self.hits {
-                seen.insert(programs[hit.index].id.to_lowercase());
-            }
-        }
         let mut files = Vec::with_capacity(self.files.len());
         let q = self.query.raw.trim();
-        for (n, id) in self.files.iter().enumerate() {
-            if !seen.insert(id.to_lowercase()) {
-                continue;
+        // Only absolute local paths participate in ordinary search. Commands stay behind @.
+        if !self.cfg.aliases.is_empty()
+            && self.cfg.programs
+            && crate::filters::request(q).is_none()
+            && let Ok(aliases) = crate::tools::aliases(&self.cfg.aliases)
+            && let Some(id) = aliases.get(&q.to_lowercase())
+            && std::path::Path::new(id).is_absolute()
+            && !id.starts_with(['\\', '/'])
+        {
+            if let Some(hit) = self
+                .hits
+                .iter_mut()
+                .find(|hit| programs[hit.index].id.eq_ignore_ascii_case(id))
+            {
+                hit.score = 1200;
+            } else {
+                self.hits.push(Hit {
+                    index: programs.len(),
+                    marks: vec![],
+                    score: 1200,
+                });
+                files.push(App {
+                    name: std::path::Path::new(id)
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned(),
+                    id: id.to_string(),
+                    alias: String::new(),
+                    source: Source::File,
+                });
             }
+        }
+        for (n, id) in self.files.iter().enumerate() {
             let name = std::path::Path::new(id)
                 .file_name()
                 .unwrap_or_default()
@@ -318,12 +366,24 @@ impl Panel {
                 &files[i - programs.len()]
             }
         };
-        let pin = self.records.pins.get(&q.to_lowercase());
+        self.hits
+            .retain(|h| !self.records.is_hidden(&app(h.index).id));
+        let pin = self.records.pins.get(&crate::records::keyword(q));
         let preferred = self.records.preferred(q);
         for hit in &mut self.hits {
             let id = &app(hit.index).id;
             let count = self.records.counts.get(id).copied().unwrap_or_default();
-            hit.score += usage_bonus(count, app(hit.index).source != Source::File);
+            if !self.records.disabled && count > 0 {
+                hit.score += usage_bonus(count, app(hit.index).source != Source::File);
+                if let Some(pos) = self
+                    .records
+                    .launches
+                    .iter()
+                    .position(|(recent, _)| recent == id)
+                {
+                    hit.score += 40 - 2 * pos as i32;
+                }
+            }
             if preferred == Some(id) {
                 hit.score += 65;
             }
@@ -332,6 +392,27 @@ impl Panel {
             }
         }
         let rank = |h: &Hit| (-h.score, h.index);
+        // Compare after scoring so an explicit pin wins over another source.
+        let identity = |a: &App| {
+            let path = if std::path::Path::new(&a.alias).is_absolute() {
+                &a.alias
+            } else {
+                &a.id
+            };
+            path.replace('/', "\\").to_lowercase()
+        };
+        let mut winners = std::collections::HashMap::with_capacity(self.hits.len());
+        for h in &self.hits {
+            let key = identity(app(h.index));
+            let priority = (old.as_ref() != Some(&app(h.index).id), rank(h));
+            let best = winners.entry(key).or_insert(priority);
+            *best = priority.min(*best);
+        }
+        if winners.len() != self.hits.len() {
+            let keep: std::collections::HashSet<_> =
+                winners.values().map(|(_, (_, index))| *index).collect();
+            self.hits.retain(|h| keep.contains(&h.index));
+        }
         let limit = self.cfg.rows * 4;
         if old.is_none() && self.hits.len() > limit {
             self.hits.select_nth_unstable_by_key(limit, rank);
@@ -1481,6 +1562,17 @@ unsafe fn execute(h: HWND, a: Option<Action>) {
                 refresh(h);
             }
         }
+        Some(Action::Hide(app)) => {
+            PANEL.with_borrow_mut(|p| p.records.hide(&app.id, Some(app.name)));
+            back(h);
+        }
+        Some(Action::Unhide(id)) => {
+            PANEL.with_borrow_mut(|p| {
+                p.records.hide(&id, None);
+                p.search();
+            });
+            refresh(h);
+        }
         Some(Action::Pin(id)) => {
             PANEL.with_borrow_mut(|p| {
                 if let Some(o) = &p.overlay {
@@ -2130,7 +2222,8 @@ pub unsafe fn menu(h: HWND, mouse: Option<isize>) {
             ));
         }
         if p.tools.is_empty() {
-            let pinned = p.records.pins.get(&p.query.raw.trim().to_lowercase()) == Some(&app.id);
+            let pinned =
+                p.records.pins.get(&crate::records::keyword(&p.query.raw)) == Some(&app.id);
             options.push((
                 if pinned && en {
                     "Unpin"
@@ -2210,6 +2303,16 @@ pub unsafe fn menu(h: HWND, mouse: Option<isize>) {
             },
             Action::Favorite(app.clone()),
         ));
+        if p.tools.is_empty() {
+            options.push((
+                if en {
+                    "Hide · :hidden to restore"
+                } else {
+                    "隐藏 · 输入 :hidden 恢复"
+                },
+                Action::Hide(app.clone()),
+            ));
+        }
         let (entries, actions) = options
             .into_iter()
             .map(|(name, action)| {
@@ -2399,10 +2502,10 @@ fn mixed_ranking() {
     p.search();
     let first = p.hits[0].score;
     assert_eq!(p.rows_data[p.hits[0].index].id, "other1");
-    assert_eq!(first - p.hits[1].score, 35 + 65);
+    assert_eq!(first - p.hits[1].score, 35 + 65 + 40);
     p.records.toggle();
     p.search();
-    assert_eq!(p.hits[0].score - p.hits[1].score, 35);
+    assert_eq!(p.hits[0].score - p.hits[1].score, 0);
     p.records.toggle();
     p.records.pin("Profile 1", "param1");
     p.search();
@@ -2650,6 +2753,62 @@ pub mod bench {
     }
 }
 
+#[test]
+fn search_preferences() {
+    let mut p = Panel::default();
+    p.cfg.aliases = r"ps C:\Tools\Photoshop.exe
+unsafe > echo hello
+web https://example.org"
+        .into();
+    for q in ["unsafe", "web"] {
+        p.query.update(q, &[]);
+        p.search();
+        assert!(p.hits.is_empty());
+    }
+    p.query.update("PS", &[]);
+    p.search();
+    let id = r"C:\Tools\Photoshop.exe";
+    assert_eq!(p.rows_data[p.hits[0].index].id, id);
+    p.records.hide(id, Some("Photoshop".into()));
+    p.search();
+    assert!(p.hits.is_empty());
+    p.query.update(":hidden", &[]);
+    p.search();
+    assert!(matches!(p.action(0), Some(Action::Unhide(_))));
+    p.records.hide(id, None);
+    p.idx = Index::new(
+        vec![
+            App {
+                name: "Photo".into(),
+                id: r"C:\Photo.lnk".into(),
+                alias: id.into(),
+                source: Source::Menu,
+            },
+            App {
+                name: "Photo".into(),
+                id: r"C:\Profile.lnk".into(),
+                alias: "Photoshop".into(),
+                source: Source::Menu,
+            },
+            App {
+                name: "Photo".into(),
+                id: id.into(),
+                alias: String::new(),
+                source: Source::Registry,
+            },
+        ],
+        true,
+    );
+    p.query.update("photo", &[]);
+    p.files = vec!["c:/tools/photoshop.exe".into()];
+    p.records.pin(" PHOTO ", id);
+    p.search();
+    assert_eq!(p.hits.len(), 2);
+    assert_eq!(p.rows_data[p.hits[0].index].id, id);
+    p.records.pin("photo", id);
+    p.search();
+    assert_eq!(p.rows_data[p.hits[0].index].id, r"C:\Photo.lnk");
+}
 #[test]
 fn broad_query_retains_pins_and_bounds_copies() {
     let mut p = Panel {

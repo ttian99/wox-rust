@@ -321,6 +321,7 @@ pub fn route(raw: &str, cfg: &crate::config::Config) -> Vec<Row> {
             ("cd ", "目录导航 / Folders"),
             ("b ", "收藏 / Favorites"),
             ("b * ", "常用程序 / Frequent"),
+            (":hidden ", "恢复隐藏项 / Restore hidden"),
             (":clip ", "剪贴板 / Clipboard"),
             (":file ", "文件过滤 / File filters"),
             (":win ", "窗口切换 / Windows"),
