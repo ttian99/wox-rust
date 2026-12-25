@@ -1,4 +1,4 @@
-param([string]$Directory="target/package/WoxRust-1.0.1-windows-x64",[switch]$NoSdk)
+param([string]$Directory="target/package/WoxRust-1.0.2-windows-x64",[switch]$NoSdk)
 $ErrorActionPreference='Stop'
 Set-Location "$PSScriptRoot/.."
 Add-Type @"
@@ -19,25 +19,35 @@ public static class M0Window {
 "@
 $testHome=(New-Item -ItemType Directory -Path ("target/m3-test-"+[guid]::NewGuid())).FullName
 $previousHome=$env:LOCALAPPDATA
+try {
 $env:LOCALAPPDATA=$testHome
 $exe=(Resolve-Path "$Directory/wox-rust.exe").Path
-if(![M0Window]::RegisterHotKey(0,42,3,32)){throw 'Shortcut unavailable'}
+$profileDir=New-Item -ItemType Directory "$testHome/WoxRust"
+'{"version":1,"hotkey":"Ctrl+Alt+Shift+J"}' | Set-Content "$profileDir/settings.json"
+if(![M0Window]::RegisterHotKey(0,42,7,74)){throw 'Shortcut unavailable'}
 try{
- $p=Start-Process $exe -WindowStyle Hidden -ArgumentList '--smoke' -PassThru -Wait
+ $p=Start-Process $exe -WindowStyle Hidden -ArgumentList '--verify-window','--smoke' -PassThru -Wait
  if($p.ExitCode -ne 2){throw "Expected conflict, got $($p.ExitCode)"}
  'Conflict detected'
 } finally {[void][M0Window]::UnregisterHotKey(0,42)}
-$first=Start-Process $exe -WindowStyle Hidden -PassThru
-$env:LOCALAPPDATA=$previousHome
+$first=Start-Process $exe -WindowStyle Hidden -PassThru -ArgumentList '--verify-window'
 Start-Sleep -Milliseconds 700
-$h=[M0Window]::FindWindow('WoxRustM0',0)
+$h=[M0Window]::FindWindow('WoxRustVerify',0)
 [uint32]$owner=0
 [void][M0Window]::GetWindowThreadProcessId($h,[ref]$owner)
 if($owner -ne $first.Id){throw 'Window mismatch'}
 try{
- $second=Start-Process $exe -WindowStyle Hidden -PassThru
+ $second=Start-Process $exe -WindowStyle Hidden -PassThru -ArgumentList '--verify-window'
  if(!$second.WaitForExit(3000) -or $second.ExitCode -ne 3){throw 'Single-instance check failed'}
  'Single instance OK'
+ foreach($event in @(@(0x2b1,7),@(0x2b1,8),@(0x218,18))){
+    [void][M0Window]::SendMessage($h,$event[0],$event[1],$null)
+ }
+ if([M0Window]::RegisterHotKey(0,42,7,74)){
+    [void][M0Window]::UnregisterHotKey(0,42)
+    throw 'Shortcut lost after resume'
+ }
+ 'Session lock/unlock and resume messages OK'
  # Startup now opens the launcher. Normalize its state before testing the hotkey.
  if([M0Window]::IsWindowVisible($h)){
   [void][M0Window]::PostMessageW($h,0x312,1,0)
@@ -107,9 +117,14 @@ try{
  }
  'Toggle OK'
  [void][M0Window]::PostMessageW($h,0x8003,0,0)
- Start-Sleep -Milliseconds 500
- $prefs=[M0Window]::FindWindow('WoxRustPreferences',0)
- if(!$prefs -or ![M0Window]::IsWindowVisible($prefs)){throw 'No preferences'}
+ $deadline=[Diagnostics.Stopwatch]::StartNew()
+ do {
+    Start-Sleep -Milliseconds 100
+    $prefs=[M0Window]::FindWindow('WoxRustVerifyPreferences',0)
+    if($deadline.ElapsedMilliseconds -gt 5000){throw 'Preferences timeout'}
+ } until ($prefs -and [M0Window]::IsWindowVisible($prefs))
+ [void][M0Window]::GetWindowThreadProcessId($prefs,[ref]$owner)
+ if($owner -ne $first.Id){throw 'Unexpected preferences owner'}
  $rows=[M0Window]::GetDlgItem($prefs,11)
  [void][M0Window]::SendMessage($rows,12,0,'5')
  [void][M0Window]::PostMessageW($prefs,273,1,0)
@@ -131,3 +146,5 @@ try{
  [void][M0Window]::PostMessageW($h,16,0,0)
  if(!$first.WaitForExit(3000)){throw 'Exit timeout'}
 }
+
+} finally { $env:LOCALAPPDATA=$previousHome }

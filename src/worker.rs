@@ -216,6 +216,24 @@ pub struct Worker {
     order: std::collections::VecDeque<String>,
     cache: HashMap<String, Option<Icon>>,
 }
+// Catch only one request at a time. A failed source must not terminate its queue.
+pub fn guarded<T>(job: impl FnOnce() -> T) -> Option<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)).ok()
+}
+#[test]
+fn failed_request_keeps_queue_alive() {
+    let results = std::thread::spawn(|| {
+        [0, 1].map(|i| {
+            guarded(|| {
+                assert_ne!(i, 0);
+                i
+            })
+        })
+    })
+    .join()
+    .unwrap();
+    assert_eq!(results, [None, Some(1)]);
+}
 impl Worker {
     pub fn start(wake: impl Fn() + Send + Clone + 'static) -> Self {
         Self::start_in(wake, home(), std::time::Duration::from_secs(180))
@@ -231,8 +249,17 @@ impl Worker {
         let notify = wake.clone();
         std::thread::spawn(move || {
             for (seq, path, query) in jobs {
-                let rows = crate::plugins::run(&path, &query, std::time::Duration::from_secs(3))
-                    .unwrap_or_else(|e| vec![(e.into(), path, crate::core::Action::Ignore)]);
+                let rows = guarded(|| {
+                    crate::plugins::run(&path, &query, std::time::Duration::from_secs(3))
+                        .unwrap_or_else(|e| vec![(e.into(), path, crate::core::Action::Ignore)])
+                })
+                .unwrap_or_else(|| {
+                    vec![(
+                        "插件异常 / Plugin failed".into(),
+                        String::new(),
+                        crate::core::Action::Ignore,
+                    )]
+                });
                 if output.send(Event::Rows(seq, rows)).is_err() {
                     break;
                 }
@@ -251,41 +278,54 @@ impl Worker {
                 if q.trim().is_empty() {
                     continue;
                 }
-                if let Some(term) = crate::core::arguments(q.trim(), ":dir") {
-                    let rows =
-                        crate::tools::directories(&crate::config::Config::load(&home()), term);
-                    if reply.send(Event::Rows(seq, rows)).is_err() {
-                        break;
+                let event = guarded(|| {
+                    if let Some(term) = crate::core::arguments(q.trim(), ":dir") {
+                        let rows =
+                            crate::tools::directories(&crate::config::Config::load(&home()), term);
+                        return Event::Rows(seq, rows);
                     }
-                    signal();
-                    continue;
-                }
-                if let Some(term) = crate::core::arguments(q.trim(), ":bm") {
-                    let rows = library.search(home().parent().unwrap(), term);
-                    if reply.send(Event::Rows(seq, rows)).is_err() {
-                        break;
+                    if let Some(term) = crate::core::arguments(q.trim(), ":bm") {
+                        let rows = library.search(home().parent().unwrap(), term);
+                        return Event::Rows(seq, rows);
                     }
-                    signal();
-                    continue;
-                }
-                let result = if let Some(path) = navigation(&q) {
-                    folders(path)
-                } else {
-                    #[cfg(feature = "everything")]
-                    let result = crate::platform::windows::lookup(&q, seq as u32);
-                    #[cfg(not(feature = "everything"))]
-                    let result = Err(20);
-                    let path = std::path::Path::new(q.trim());
-                    if path.is_absolute() && path.is_dir() {
-                        let mut rows: Vec<String> = result.unwrap_or_default();
-                        rows.insert(0, q.trim().to_owned());
-                        rows.truncate(30);
-                        Ok(rows)
+                    let result = if let Some(path) = navigation(&q) {
+                        folders(path)
                     } else {
-                        result
+                        #[cfg(feature = "everything")]
+                        let result = crate::platform::windows::lookup(&q, seq as u32);
+                        #[cfg(not(feature = "everything"))]
+                        let result = Err(20);
+                        let path = std::path::Path::new(q.trim());
+                        if path.is_absolute() && path.is_dir() {
+                            let mut rows: Vec<String> = result.unwrap_or_default();
+                            rows.insert(0, q.trim().to_owned());
+                            rows.truncate(30);
+                            Ok(rows)
+                        } else {
+                            result
+                        }
+                    };
+                    Event::Files(seq, result)
+                })
+                .unwrap_or_else(|| {
+                    library = Default::default();
+                    if [":bm", ":dir"]
+                        .iter()
+                        .any(|k| crate::core::arguments(q.trim(), k).is_some())
+                    {
+                        Event::Rows(
+                            seq,
+                            vec![(
+                                "查询失败 / Search failed".into(),
+                                String::new(),
+                                crate::core::Action::Ignore,
+                            )],
+                        )
+                    } else {
+                        Event::Files(seq, Err(26))
                     }
-                };
-                if reply.send(Event::Files(seq, result)).is_err() {
+                });
+                if reply.send(event).is_err() {
                     break;
                 }
                 signal();
@@ -326,8 +366,8 @@ impl Worker {
             let mut manual = true;
             loop {
                 let current = rules();
-                let items = crate::catalog::scan_with(&current)
-                    .ok()
+                let items = guarded(|| crate::catalog::scan_with(&current))
+                    .and_then(Result::ok)
                     .filter(|a| !a.is_empty());
                 if current != rules() {
                     continue;

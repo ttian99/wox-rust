@@ -265,6 +265,12 @@ fn launcher_render() {
                 assert_eq!(bench::status(), (false, false, 1), "{sample}");
             }
         }
+        SendMessageW(edit, WM_IME_COMPOSITION, 0, GCS_COMPSTR as isize);
+        assert!(IME.get());
+        SetWindowTextW(edit, w!("：set 蓝牙"));
+        SendMessageW(edit, WM_IME_ENDCOMPOSITION, 0, 0);
+        assert!(!IME.get());
+        assert_eq!(bench::status(), (false, false, 1));
         let mut partial = vec![0x4e2du16; 1023];
         partial.extend([0xd83d, 0]);
         SetWindowTextW(edit, partial.as_ptr());

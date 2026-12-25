@@ -34,7 +34,7 @@ fn main() {
         }
         #[cfg(feature = "everything")]
         Some("--everything") => platform::windows::probe().err().unwrap_or(0),
-        Some("--smoke") | None => return ui::run(),
+        Some("--smoke" | "--verify-window") | None => return ui::run(),
         _ => 1,
     };
     std::process::exit(code)

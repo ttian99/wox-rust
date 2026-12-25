@@ -27,12 +27,19 @@ thread_local! {static HOT:Cell<i32>=const{Cell::new(1)};static WINDOW:Cell<HWND>
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
 }
+thread_local! {static BOUND:Cell<bool>=const{Cell::new(false)};}
+pub fn bound() -> bool {
+    BOUND.get()
+}
 pub unsafe fn bind(h: HWND) -> bool {
     let (mods, key) = config::hotkey(&panel::config().0.hotkey).unwrap();
-    RegisterHotKey(h, HOT.get(), mods, key) != 0
+    let ok = RegisterHotKey(h, HOT.get(), mods, key) != 0;
+    BOUND.set(ok);
+    ok
 }
 pub unsafe fn unbind(h: HWND) {
     UnregisterHotKey(h, HOT.get());
+    BOUND.set(false);
 }
 unsafe fn checked(h: HWND, id: i32) -> bool {
     SendDlgItemMessageW(h, id, 0xf0, 0, 0) == 1
@@ -406,9 +413,12 @@ unsafe fn save(h: HWND) -> Result<(), String> {
     let old = panel::config().0;
     let next = 3 - HOT.get();
     let (mods, key) = config::hotkey(&c.hotkey).unwrap();
-    let change = config::hotkey(&old.hotkey) != Some((mods, key));
+    let change = !BOUND.get() || config::hotkey(&old.hotkey) != Some((mods, key));
     if change && RegisterHotKey(owner, next, mods, key) == 0 {
-        return Err("热键已被占用 / Shortcut unavailable".into());
+        return Err(format!(
+            "{} 注册失败，请更换组合键 / Shortcut unavailable",
+            c.hotkey
+        ));
     }
     let enabling = c.clips && !old.clips;
     let result = (|| {
@@ -439,7 +449,8 @@ unsafe fn save(h: HWND) -> Result<(), String> {
     }
     if change {
         unbind(owner);
-        HOT.set(next)
+        HOT.set(next);
+        BOUND.set(true)
     }
     panel::apply(owner, c, checked(h, 23));
     DestroyWindow(h);
@@ -845,7 +856,11 @@ pub unsafe fn show(owner: HWND) {
     let (c, logging) = panel::config();
     let en = c.english;
     let inst = GetModuleHandleW(null());
-    let class = w!("WoxRustPreferences");
+    let class = if crate::ui::isolated_test() {
+        w!("WoxRustVerifyPreferences")
+    } else {
+        w!("WoxRustPreferences")
+    };
     let wc = WNDCLASSW {
         hIcon: crate::ui::app_icon(GetSystemMetrics(SM_CXICON)),
         lpfnWndProc: Some(proc),

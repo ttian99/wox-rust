@@ -120,10 +120,16 @@ pub fn lookup(text: &str, id: u32) -> Result<Vec<String>, i32> {
                     rows.push(String::from_utf16_lossy(&buffer[..n]))
                 }
             }
-            api!("Everything_Reset", unsafe extern "system" fn())();
+
             Ok(rows)
         })();
         CALLBACK.set(None);
+        // Release SDK state on IPC failure and timeout as well as success.
+        if let Some(reset) = GetProcAddress(module, c"Everything_Reset".as_ptr().cast()) {
+            std::mem::transmute::<unsafe extern "system" fn() -> isize, unsafe extern "system" fn()>(
+                reset,
+            )();
+        }
         DestroyWindow(window);
         FreeLibrary(module);
         result

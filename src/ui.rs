@@ -204,7 +204,10 @@ unsafe fn position(h: HWND, monitor: HMONITOR, flags: u32) {
     let (mut x, mut y) = (96, 96);
     GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y);
     crate::panel::work_area(r.top, r.bottom, y as i32);
-    let height = crate::panel::height(y as i32);
+    if r.bottom <= r.top || r.right <= r.left {
+        return;
+    }
+    let height = crate::panel::height(y as i32).clamp(1, r.bottom - r.top);
     let (left, top, width) = layout(
         r,
         x as i32,
@@ -215,8 +218,8 @@ unsafe fn position(h: HWND, monitor: HMONITOR, flags: u32) {
         1 => (left, r.top + (r.bottom - r.top - height).max(0) / 2),
         2 => DRAG_POSITION.get().map_or((left, top), |(dx, dy)| {
             (
-                (r.left + dx).clamp(r.left, r.right - width),
-                (r.top + dy).clamp(r.top, r.bottom - height),
+                r.left.saturating_add(dx).clamp(r.left, r.right - width),
+                r.top.saturating_add(dy).clamp(r.top, r.bottom - height),
             )
         }),
         _ => (left, top),
@@ -353,6 +356,27 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
             }
         }
         n if n == WM_APP + 3 => crate::settings::show(h),
+        WM_WTSSESSION_CHANGE if a == 7 => {
+            ShowWindow(h, SW_HIDE);
+        }
+        WM_WTSSESSION_CHANGE | WM_POWERBROADCAST
+            if (m == WM_WTSSESSION_CHANGE && a == 8)
+                || (m == WM_POWERBROADCAST && matches!(a, 7 | 18)) =>
+        {
+            crate::settings::unbind(h);
+            if crate::settings::bind(h) {
+                KillTimer(h, 88);
+            } else {
+                SetTimer(h, 88, 3000, None);
+            }
+            SendMessageW(h, WM_DISPLAYCHANGE, 0, 0);
+            return 1;
+        }
+        WM_TIMER if a == 88 => {
+            if crate::settings::bound() || crate::settings::bind(h) {
+                KillTimer(h, 88);
+            }
+        }
         WM_HOTKEY => {
             if IsWindowVisible(h) != 0 {
                 ShowWindow(h, SW_HIDE);
@@ -492,6 +516,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
             }
         }
         WM_DESTROY => {
+            WTSUnRegisterSessionNotification(h);
             crate::settings::unbind(h);
             tray(h, NIM_DELETE);
             DeleteObject(GetWindowLongPtrW(h, GWLP_USERDATA) as _);
@@ -596,7 +621,9 @@ unsafe extern "system" fn input_proc(
         drag_search_bar(GetParent(edit), edit);
         return 0;
     }
-    if msg == WM_IME_STARTCOMPOSITION {
+    // Some IMEs deliver composition text without a preceding START.
+    if msg == WM_IME_STARTCOMPOSITION || (msg == WM_IME_COMPOSITION && b as u32 & GCS_COMPSTR != 0)
+    {
         IME.set(true);
         if GetWindowTextLengthW(edit) == 0 {
             InvalidateRect(edit, null(), 1);
@@ -633,12 +660,31 @@ unsafe fn composing(edit: HWND) -> bool {
     ImmReleaseContext(edit, im);
     len > 0
 }
+#[link(name = "wtsapi32")]
+unsafe extern "system" {
+    fn WTSRegisterSessionNotification(h: HWND, flags: u32) -> i32;
+    fn WTSUnRegisterSessionNotification(h: HWND) -> i32;
+}
+pub fn isolated_test() -> bool {
+    std::env::args().any(|a| a == "--verify-window")
+        && crate::worker::home()
+            .parent()
+            .and_then(|p| p.file_name())
+            .and_then(|s| s.to_str())
+            .is_some_and(|s| s.starts_with("m3-test-"))
+}
 pub fn run() {
     unsafe {
         windows_sys::Win32::System::Com::CoInitializeEx(null(), 2);
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        let mutex =
-            windows_sys::Win32::System::Threading::CreateMutexW(null(), 0, w!("Local\\WoxRust.M0"));
+        // Only the explicit test entry point with its own profile may coexist.
+        let isolated = isolated_test();
+        let name = if isolated {
+            w!("Local\\WoxRust.Verification")
+        } else {
+            w!("Local\\WoxRust.M0")
+        };
+        let mutex = windows_sys::Win32::System::Threading::CreateMutexW(null(), 0, name);
         if mutex.is_null() || GetLastError() == ERROR_ALREADY_EXISTS {
             std::process::exit(3)
         }
@@ -651,6 +697,7 @@ pub fn run() {
             session.finish();
             std::process::exit(4)
         }
+        WTSRegisterSessionNotification(h, 0);
         let ok = crate::settings::bind(h);
         if std::env::args().any(|a| a == "--smoke") {
             SendMessageW(h, WM_HOTKEY, 1, 0);
@@ -664,9 +711,10 @@ pub fn run() {
             std::process::exit(if ok { 0 } else { 2 })
         }
         if !ok {
+            SetTimer(h, 88, 3000, None);
             MessageBoxW(
                 h,
-                w!("Shortcut is busy. Click the tray icon to open."),
+                format!("{} 注册失败，请从托盘打开设置更换快捷键。 / Shortcut unavailable. Change it in tray settings.\0",crate::panel::config().0.hotkey).encode_utf16().collect::<Vec<_>>().as_ptr(),
                 w!("Wox Rust"),
                 MB_OK,
             );
@@ -706,7 +754,11 @@ pub fn run() {
 }
 
 unsafe fn create_window() -> (HWND, HWND) {
-    let class = w!("WoxRustM0");
+    let class = if isolated_test() {
+        w!("WoxRustVerify")
+    } else {
+        w!("WoxRustM0")
+    };
     let instance = GetModuleHandleW(null());
     let brush = null_mut();
     let wc = WNDCLASSW {
@@ -779,7 +831,7 @@ unsafe fn create_window() -> (HWND, HWND) {
 
 #[test]
 fn scaled_layout() {
-    for dpi in [96, 120, 144, 192] {
+    for dpi in [96, 120, 144, 168, 192, 216] {
         for left in [-1920, 0, 1920] {
             let r = RECT {
                 left,

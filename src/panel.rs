@@ -265,7 +265,7 @@ impl Panel {
         let mut seen = std::collections::HashSet::new();
         self.rows_data.clear();
         self.hits = if self.cfg.programs && crate::filters::request(q).is_none() {
-            self.idx.candidates(&self.query.raw)
+            crate::worker::guarded(|| self.idx.candidates(&self.query.raw)).unwrap_or_default()
         } else {
             vec![]
         };
@@ -1794,6 +1794,17 @@ pub unsafe fn cancel(h: HWND) {
         PANEL.with_borrow_mut(|p| p.overlay = None);
         SetWindowTextW(GetDlgItem(h, 100), w!(""));
     }
+}
+#[test]
+fn everything_reconnect() {
+    let mut p = Panel::default();
+    p.query.update("x", &[]);
+    p.accept(1, Err(22));
+    assert!(p.offline && !p.pending);
+    p.query.update("xy", &[]);
+    p.accept(2, Ok(vec![r"C:\xy".into()]));
+    p.accept(1, Err(25));
+    assert!(!p.offline && p.everything == Some(true) && p.hits.len() == 1);
 }
 #[test]
 fn mixed_order() {

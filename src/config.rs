@@ -391,6 +391,24 @@ pub fn preview(base: &Config, dir: &Path, web: bool) -> Result<(Config, String),
     Ok((next, report))
 }
 #[test]
+fn upgrade_profile_roundtrip() {
+    let dir = std::env::temp_dir().join(format!(
+        "wox-upgrade-{:?}",
+        windows::core::GUID::new().unwrap()
+    ));
+    fs::create_dir(&dir).unwrap();
+    let file = dir.join("settings.json");
+    let old = r#"{"version":1,"rows":5,"theme":1,"hotkey":"Ctrl+Shift+J","pinyin":true}"#;
+    fs::write(&file, old).unwrap();
+    let cfg = Config::load(&dir);
+    assert_eq!(cfg.hotkey, "Ctrl+Shift+J");
+    assert!(cfg.pinyin && cfg.show_on_start);
+    assert_eq!(fs::read_to_string(&file).unwrap(), old);
+    cfg.save(&dir).unwrap();
+    assert_eq!(Config::load(&dir), cfg);
+    fs::remove_dir_all(dir).unwrap();
+}
+#[test]
 fn legacy_settings_defaults() {
     let cfg: Config = serde_json::from_str(r#"{"version":1,"rows":5,"theme":1}"#).unwrap();
     assert!(cfg.show_on_start && cfg.hide_on_blur && cfg.footer);

@@ -42,6 +42,7 @@ impl Session {
         let dir = crate::worker::home();
         REBUILD.store(begin(&dir), Ordering::Relaxed);
         let dest = dir.clone();
+        let ui_thread = std::thread::current().id();
         std::panic::set_hook(Box::new(move |info| {
             // Never write panic payloads, absolute paths or user input.
             if let Some(loc) = info.location() {
@@ -49,7 +50,12 @@ impl Session {
                     .file_name()
                     .and_then(|s| s.to_str())
                     .unwrap_or("unknown");
-                log(&dest, &format!("panic {source}"), loc.line());
+                let role = if std::thread::current().id() == ui_thread {
+                    "main"
+                } else {
+                    "background"
+                };
+                log(&dest, &format!("panic {source} role={role}"), loc.line());
             } else {
                 log(&dest, "panic", 0)
             }
@@ -111,7 +117,7 @@ fn panic_privacy() {
     let dir = root.join("WoxRust");
     let file = dir.join("crash.log");
     let data = fs::read_to_string(&file).unwrap();
-    assert!(data.contains("panic recovery.rs") && !data.contains("sensitive-test-value"));
+    assert!(data.contains("panic recovery.rs role=main") && !data.contains("sensitive-test-value"));
     assert!(begin(&dir));
     Session(dir.clone()).finish();
     fs::remove_file(file).unwrap();
