@@ -445,7 +445,7 @@ impl Worker {
             return i.as_ref().map_or(0, |i| i.0);
         }
 
-        if self.icons.try_send((id.to_owned(), size)).is_ok() {
+        if !id.is_empty() && self.icons.try_send((id.to_owned(), size)).is_ok() {
             if cache.icons.len() >= if size == IconSize::Jumbo { 24 } else { 64 } {
                 if let Some(old) = cache.order.pop_front() {
                     cache.icons.remove(&old);

@@ -96,9 +96,18 @@ pub unsafe fn frame(h: HWND, c: Colors) {
 }
 // Prefer DWM corners and its shadow. Layered windows and legacy DWM
 // need a client region. Windows owns the region after a successful call.
+thread_local! {
+    // DWM corner preferences are per HWND, not per frame.
+    static NATIVE_CORNERS:std::cell::Cell<Option<(HWND,i32)>>=const{std::cell::Cell::new(None)};
+}
 unsafe fn corners(h: HWND) {
     use windows_sys::Win32::Graphics::Dwm::*;
     let radius = crate::panel::appearance(|cfg| cfg.radius);
+    let layered = GetWindowLongW(h, GWL_EXSTYLE) as u32 & WS_EX_LAYERED != 0;
+    if !layered && NATIVE_CORNERS.get() == Some((h, radius)) {
+        return;
+    }
+    NATIVE_CORNERS.set(None);
     let corner = if radius == 8 {
         DWMWCP_ROUND
     } else {
@@ -110,7 +119,8 @@ unsafe fn corners(h: HWND) {
         (&corner as *const i32).cast(),
         4,
     ) >= 0;
-    if radius == 8 && native && GetWindowLongW(h, GWL_EXSTYLE) as u32 & WS_EX_LAYERED == 0 {
+    if radius == 8 && native && !layered {
+        NATIVE_CORNERS.set(Some((h, radius)));
         if GetWindowRgnBox(h, &mut zeroed()) != 0 {
             SetWindowRgn(h, null_mut(), 1);
         }
@@ -126,7 +136,8 @@ unsafe fn corners(h: HWND) {
         DeleteObject(region);
     }
 }
-unsafe fn update_theme(h: HWND) {
+pub(crate) unsafe fn update_theme(h: HWND) {
+    NATIVE_CORNERS.set(None);
     use windows_sys::Win32::Graphics::Dwm::*;
     apply_opacity(h);
     let mut c = crate::panel::appearance(|cfg| {
@@ -195,7 +206,7 @@ unsafe fn apply_opacity(h: HWND) {
     }
 }
 unsafe fn show(h: HWND) {
-    update_theme(h);
+    KillTimer(h, 89);
     InvalidateRect(h, null(), 1);
     InvalidateRect(GetDlgItem(h, EDIT), null(), 1);
     let mut p = zeroed();
@@ -205,16 +216,20 @@ unsafe fn show(h: HWND) {
         MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST),
         SWP_SHOWWINDOW,
     );
-    SendMessageW(h, WM_SIZE, 0, 0);
     let edit = GetDlgItem(h, EDIT);
     SetForegroundWindow(h);
-    SetFocus(edit);
-    crate::panel::changed(h);
-    match crate::panel::appearance(|cfg| cfg.mode) {
+    if GetFocus() != edit {
+        SetFocus(edit);
+    }
+    let mode = crate::panel::appearance(|cfg| cfg.mode);
+    if mode != 2 || GetWindowTextLengthW(edit) == 0 {
+        crate::panel::changed(h);
+    }
+    match mode {
         1 => {
             SendMessageW(edit, 0xb1, GetWindowTextLengthW(edit) as usize, -1);
         }
-        2 => {
+        2 if GetWindowTextLengthW(edit) > 0 => {
             SetWindowTextW(edit, w!(""));
         }
         _ => {
@@ -408,7 +423,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
         WM_LBUTTONDOWN if (b >> 16) as i16 as i32 * 96 < 60 * GetDpiForWindow(h) as i32 => {
             drag_search_bar(h, GetDlgItem(h, EDIT));
         }
-        WM_SHOWWINDOW if a == 0 => crate::panel::cancel(h),
+        WM_SHOWWINDOW if a == 0 => {
+            KillTimer(h, 89);
+            crate::panel::cancel(h)
+        }
         WM_CLIPBOARDUPDATE => crate::panel::clip_update(h),
         WM_MOUSEMOVE => crate::panel::pointer(h, b),
         windows_sys::Win32::UI::Controls::WM_MOUSELEAVE => crate::panel::leave(h),
@@ -481,8 +499,30 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
                 );
             }
         }
+        WM_SETFOCUS => {
+            // Activation may restore focus to the popup rather than to its edit.
+            let edit = GetDlgItem(h, EDIT);
+            if !edit.is_null() && !IME.get() && GetFocus() == h {
+                SetFocus(edit);
+            }
+        }
         WM_ACTIVATE if a & 0xffff == 0 && crate::panel::appearance(|cfg| cfg.hide_on_blur) => {
-            ShowWindow(h, SW_HIDE);
+            // A candidate window can temporarily activate during composition.
+            // Resolve after activation settles, never steal focus from another app.
+            if b != 0 && IME.get() {
+                SetTimer(h, 89, 100, None);
+            } else {
+                ShowWindow(h, SW_HIDE);
+            }
+        }
+        WM_TIMER if a == 89 => {
+            KillTimer(h, 89);
+            if GetForegroundWindow() != h
+                && IsWindowVisible(h) != 0
+                && crate::panel::appearance(|cfg| cfg.hide_on_blur)
+            {
+                ShowWindow(h, SW_HIDE);
+            }
         }
         WM_DPICHANGED => {
             let r = &*(b as *const RECT);
@@ -536,6 +576,9 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
                 0,
                 w!("Microsoft YaHei UI"),
             );
+            if font.is_null() {
+                return 0;
+            }
             let prev = SetWindowLongPtrW(h, GWLP_USERDATA, font as _);
             SendMessageW(GetDlgItem(h, EDIT), WM_SETFONT, font as _, 1);
             if prev != 0 {
@@ -599,6 +642,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
             }
         }
         WM_DESTROY => {
+            NATIVE_CORNERS.set(None);
+            crate::panel::release_fonts();
             WTSUnRegisterSessionNotification(h);
             crate::settings::unbind(h);
             tray(h, NIM_DELETE);
@@ -775,6 +820,8 @@ pub fn run() {
         DRAG_POSITION.set(load_position(&crate::worker::home()));
         let (h, edit) = create_window();
         crate::panel::init(h);
+        update_theme(h);
+        SendMessageW(h, WM_SIZE, 0, 0);
         if !tray(h, NIM_ADD) {
             DestroyWindow(h);
             crate::panel::shutdown();
@@ -787,6 +834,12 @@ pub fn run() {
             SendMessageW(h, WM_HOTKEY, 1, 0);
             SetWindowTextW(edit, w!("中文 test"));
             assert!(IsWindowVisible(h) != 0 && GetWindowTextLengthW(edit) == 7);
+            SetFocus(h);
+            assert_eq!(GetFocus(), edit);
+            SendMessageW(edit, WM_IME_STARTCOMPOSITION, 0, 0);
+            SendMessageW(h, WM_ACTIVATE, 0, edit as isize);
+            assert_ne!(IsWindowVisible(h), 0);
+            SendMessageW(edit, WM_IME_ENDCOMPOSITION, 0, 0);
             SendMessageW(h, WM_ACTIVATE, 0, 0);
             assert_eq!(IsWindowVisible(h), 0);
             DestroyWindow(h);

@@ -199,6 +199,9 @@ impl Index {
         }
         let terms: Vec<_> = query.split_whitespace().collect();
         let required = terms.iter().fold(0, |m, t| m | mask(t));
+        // Every supported match is a subsequence of one of the keys.
+        // Reject impossible final tokens before allocating highlight positions.
+        let tail = terms.last().copied().unwrap_or_default().as_bytes();
         let mut hits = Vec::new();
         // Extending one token can only remove matches, including subsequences.
         // Multi-token queries may reorder terms or combine different keys.
@@ -213,6 +216,15 @@ impl Index {
             let index = if narrow { previous.1[i] } else { i };
             let keys = &self.keys[index];
             if self.masks[index] & required != required {
+                continue;
+            }
+            if terms.len() > 1
+                && tail.len() > 1
+                && !keys.iter().any(|key| {
+                    let mut bytes = key.text.bytes();
+                    tail.iter().all(|b| bytes.any(|x| x == *b))
+                })
+            {
                 continue;
             }
             let best = keys

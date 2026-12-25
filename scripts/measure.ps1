@@ -1,11 +1,14 @@
-param([string]$Label="baseline",[ValidateRange(1000,50000)][int]$Cycles=1000)
+param([string]$Label="baseline",[ValidateRange(1000,50000)][int]$Cycles=1000,[switch]$NoIme)
 $ErrorActionPreference="Stop"
 Set-Location "$PSScriptRoot/.."
 $prev=$env:LOCALAPPDATA
 $oldCycles=$env:WOX_CYCLES
+$oldIme=$env:WOX_TEST_NO_IME
+$oldMeasure=$env:WOX_MEASURE
 try{
 $env:LOCALAPPDATA=(New-Item -ItemType Directory -Path "target/bench-$([guid]::NewGuid())").FullName
 $env:WOX_CYCLES="$Cycles"
+$env:WOX_TEST_NO_IME=if($NoIme){"1"}else{$null}
 $env:WOX_MEASURE="$pwd/target/$Label.csv"
 $build=if($env:CARGO_TARGET_DIR){$env:CARGO_TARGET_DIR}else{"target"}
 Copy-Item target/sdk/dll/Everything64.dll "$build/release/deps" -Force
@@ -27,4 +30,4 @@ if($Cycles -ge 3000){
  if($late-$early -gt $limit){throw "Resource growth: $metric"}
  }
 }
-}finally{$env:WOX_CYCLES=$oldCycles;$env:LOCALAPPDATA=$prev;Remove-Item Env:WOX_MEASURE -ErrorAction SilentlyContinue}
+}finally{$env:WOX_CYCLES=$oldCycles;$env:LOCALAPPDATA=$prev;$env:WOX_MEASURE=$oldMeasure;$env:WOX_TEST_NO_IME=$oldIme}

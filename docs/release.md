@@ -1,6 +1,6 @@
-# Wox Rust 1.0.1 发布与验收
+# Wox Rust 1.1.0 候选版发布与验收
 
-[项目首页](../README.md) · [使用指南](guide.md) · [随包速查](README.txt) · [插件协议](plugins.md) · [进度和实测数据](wox-rust-development-plan.md)
+[项目首页](../README.md) · [使用指南](guide.md) · [随包速查](README.txt) · [插件协议](plugins.md) · [进度和实测数据](p10-p19.md)
 
 ## 选择安装方式
 
@@ -41,9 +41,15 @@ cargo test --locked --offline -- --ignored --skip stability --skip launch_fixtur
 ./scripts/release.ps1
 ./scripts/measure.ps1 -Label release -Cycles 5000
 ./scripts/verify-release.ps1
+./scripts/verify-upgrade.ps1
+pwsh -NoProfile -File scripts/verify-theme.ps1
 ```
 
 每一步通过后再继续。verify-launch 会创建两个临时快捷方式，检查命令行参数和工作目录，并启动系统计算器。measure 使用隔离数据目录，每十轮进行一次文件查询。至少 3000 轮时还会比较预热后和末尾各 200 个样本的均值，私有内存增幅上限为 4 MiB，句柄、GDI 和 USER 对象各为 16。性能门槛见开发计划。
+
+压力测试在屏幕外的窗口上测量显示、编辑框获焦和消息处理，不包含物理键盘到屏幕的整段延迟。若焦点断言失败，请记录轮次、窗口可见性、是否前台、是否聚焦父窗口及组合输入状态。桌面测试串行运行，避免切换前台应用。常规轮次保留当前输入环境。可单独执行 `./scripts/measure.ps1 -Label control -Cycles 1000 -NoIme` 进行对照，参数仅对测试线程调用 ImmDisableIME，不改变系统输入法或发布程序。此操作不能保证第三方扩展不加载。对照结果不替代常规轮次。
+
+verify-theme 在独立测试实例中使用 Windows 目录及文件选择器。它导出含自定义配色、透明度和圆角的主题，恢复默认，重新导入，检查保存前后配置以及无关字段。测试数据位于 target 下随机目录。
 
 release 脚本从 Cargo.toml 读取版本并校验 EXE 版本资源。target/package 下生成同名前缀的程序目录、ZIP、MSI、逐文件 CSV 和两个 SHA-256 文件。verify-release 校验 ZIP 和 MSI 管理解包结果，运行两轮完整桌面测试以及一轮无 SDK 降级测试。管理解包不注册安装，不验证实际开始菜单、卸载或修复。对外分发前建议在干净的 Windows 用户环境补做安装与卸载测试。
 

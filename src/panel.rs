@@ -576,6 +576,15 @@ pub unsafe fn ready(h: HWND) {
     let dirty = PANEL.with_borrow_mut(|p| {
         let mut dirty = false;
         while let Some(event) = p.worker.as_ref().and_then(|w| w.rx.try_recv().ok()) {
+            // Stale replies must not repaint a newer result list.
+            match &event {
+                Event::Rows(seq, _) | Event::Files(seq, _)
+                    if !p.query.current(*seq) || p.overlay.is_some() =>
+                {
+                    continue;
+                }
+                _ => {}
+            }
             dirty = true;
             match event {
                 Event::Rows(seq, rows) => {
@@ -663,8 +672,11 @@ impl Drop for Font {
     }
 }
 // Only used by immediate-mode drawing. Edit controls own their own fonts.
+thread_local! {static FONTS:RefCell<Vec<(i32,bool,Font)>>=const{RefCell::new(Vec::new())};}
+pub fn release_fonts() {
+    FONTS.with_borrow_mut(Vec::clear);
+}
 unsafe fn draw_font(size: i32, symbol: bool) -> HFONT {
-    thread_local! {static FONTS:RefCell<Vec<(i32,bool,Font)>>=const{RefCell::new(Vec::new())};}
     FONTS.with_borrow_mut(|fonts| {
         if let Some((_, _, font)) = fonts.iter().find(|(s, g, _)| *s == size && *g == symbol) {
             return font.0;
@@ -2586,11 +2598,16 @@ pub unsafe fn apply(h: HWND, c: crate::config::Config, logging: bool) {
             p.idx = Index::new(std::mem::take(&mut p.idx.apps), p.pinyin);
         }
     });
+    crate::ui::update_theme(h);
+    SendMessageW(h, WM_SIZE, 0, 0);
     input(h, "")
 }
 #[cfg(test)]
 pub mod bench {
     use super::*;
+    pub fn font_count() -> usize {
+        FONTS.with_borrow(Vec::len)
+    }
     pub fn opacity(n: u8) {
         PANEL.with_borrow_mut(|p| p.cfg.opacity = n);
     }

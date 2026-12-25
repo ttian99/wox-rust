@@ -35,6 +35,15 @@ unsafe fn wait(h: HWND, loading: bool) {
 #[ignore = "requires isolated desktop test profile and SDK"]
 fn stability() {
     unsafe {
+        // Optional comparison for this isolated test thread only. Never change
+        // keyboard layout, global IME settings or the production launcher.
+        if std::env::var_os("WOX_TEST_NO_IME").is_some() {
+            assert_ne!(
+                ImmDisableIME(windows_sys::Win32::System::Threading::GetCurrentThreadId()),
+                0
+            );
+            println!("IME disabled on benchmark thread only");
+        }
         let path = std::env::var("WOX_MEASURE").expect("run scripts/measure.ps1");
         let mut out = std::fs::File::create(path).unwrap();
         writeln!(
@@ -63,7 +72,17 @@ fn stability() {
             SetFocus(e);
             pump(h);
             let wake = t.elapsed().as_micros();
-            assert!(IsWindowVisible(h) != 0 && GetFocus() == e);
+            if IsWindowVisible(h) == 0 || GetFocus() != e {
+                let visible = IsWindowVisible(h) != 0;
+                let active = GetForegroundWindow() == h;
+                let parent_focus = GetFocus() == h;
+                let composing = IME.get();
+                DestroyWindow(h);
+                panel::shutdown();
+                panic!(
+                    "cycle={n} visible={visible} foreground={active} parent_focus={parent_focus} composing={composing}"
+                );
+            }
             let t = Instant::now();
             SetWindowTextW(e, query.as_ptr());
             pump(h);
@@ -131,7 +150,9 @@ fn stability() {
         );
         std::fs::remove_file(sample).unwrap();
         println!("combined filters OK");
+        assert!(bench::font_count() <= 12);
         DestroyWindow(h);
+        assert_eq!(bench::font_count(), 0);
         panel::shutdown();
     }
 }
