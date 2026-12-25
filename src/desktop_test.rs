@@ -219,13 +219,25 @@ fn launcher_render() {
         SetWindowPos(h, null_mut(), 0, 0, 800, 146, SWP_NOACTIVATE | SWP_NOZORDER);
         SetWindowTextW(edit, w!(":sys"));
         assert_eq!(bench::status().2, 8);
+        bench::opacity(80);
+        update_theme(h);
+        SendMessageW(h, WM_SIZE, 0, 0);
+        assert_ne!(GetWindowLongW(h, GWL_EXSTYLE) as u32 & WS_EX_LAYERED, 0);
+        assert_ne!(GetWindowRgnBox(h, &mut zeroed()), 0);
+        assert!(!colors().blur);
+        bench::opacity(100);
+        update_theme(h);
+        SendMessageW(h, WM_SIZE, 0, 0);
+        assert_eq!(GetWindowLongW(h, GWL_EXSTYLE) as u32 & WS_EX_LAYERED, 0);
         SendMessageW(
             h,
             WM_MOUSEMOVE,
             0,
             ((135 * GetDpiForWindow(h) as isize / 96) << 16) + 30,
         );
+        assert_eq!(bench::cursor(), (0, Some(1)));
         SendMessageW(h, WM_MOUSEWHEEL, ((-120i16 as u16) as usize) << 16, 0);
+        assert_eq!(bench::cursor().1, None);
         snapshot(h, "launcher");
         SetWindowTextW(edit, w!(":"));
         COLORS.set(DARK);

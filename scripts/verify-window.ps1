@@ -1,4 +1,4 @@
-param([string]$Directory="target/package/WoxRust-1.0.2-windows-x64",[switch]$NoSdk)
+param([string]$Directory="target/package/WoxRust-1.1.0-windows-x64",[switch]$NoSdk)
 $ErrorActionPreference='Stop'
 Set-Location "$PSScriptRoot/.."
 Add-Type @"
@@ -30,6 +30,9 @@ try{
  if($p.ExitCode -ne 2){throw "Expected conflict, got $($p.ExitCode)"}
  'Conflict detected'
 } finally {[void][M0Window]::UnregisterHotKey(0,42)}
+# Smoke above checks blur hiding. Keep the toggle assertions independent
+# of unrelated focus changes on the shared desktop.
+'{"version":1,"hotkey":"Ctrl+Alt+Shift+J","hide_on_blur":false}' | Set-Content "$profileDir/settings.json"
 $first=Start-Process $exe -WindowStyle Hidden -PassThru -ArgumentList '--verify-window'
 Start-Sleep -Milliseconds 700
 $h=[M0Window]::FindWindow('WoxRustVerify',0)
@@ -50,12 +53,12 @@ try{
  'Session lock/unlock and resume messages OK'
  # Startup now opens the launcher. Normalize its state before testing the hotkey.
  if([M0Window]::IsWindowVisible($h)){
-  [void][M0Window]::PostMessageW($h,0x312,1,0)
+  [void][M0Window]::SendMessage($h,0x312,1,$null)
   Start-Sleep -Milliseconds 250
   if([M0Window]::IsWindowVisible($h)){throw 'Startup toggle failed'}
  }
  foreach($expected in $true,$false){
-  [void][M0Window]::PostMessageW($h,0x312,1,0)
+  [void][M0Window]::SendMessage($h,0x312,1,$null)
   Start-Sleep -Milliseconds 250
   if($expected){
     Start-Sleep -Milliseconds 1600
@@ -113,7 +116,7 @@ try{
     "Everything + menu + Esc OK"
     }
    }
-   if([M0Window]::IsWindowVisible($h) -ne $expected){throw 'Toggle failed'}
+   if([M0Window]::IsWindowVisible($h) -ne $expected){throw "Toggle failed, expected visible=$expected"}
  }
  'Toggle OK'
  [void][M0Window]::PostMessageW($h,0x8003,0,0)
@@ -132,7 +135,7 @@ try{
  $file=Join-Path $testHome 'WoxRust/settings.json'
  if((Get-Content $file -Raw | ConvertFrom-Json).rows -ne 5){throw 'Save failed'}
  'Preferences save OK'
- [void][M0Window]::PostMessageW($h,0x312,1,0)
+ if(![M0Window]::IsWindowVisible($h)){[void][M0Window]::PostMessageW($h,0x312,1,0)}
  Start-Sleep -Milliseconds 300
  $proof=Join-Path $testHome 'cmd-test.txt'
  [void][M0Window]::SendMessage($edit,12,0,('> echo WoxTest >"'+$proof+'" & exit'))

@@ -7,6 +7,7 @@ pub struct Config {
     pub theme: u8,
     pub width: i32,
     pub font: i32,
+    pub path_font: i32,
     pub opacity: u8,
     pub english: bool,
     pub startup: bool,
@@ -38,6 +39,7 @@ impl Default for Config {
             theme: 0,
             width: crate::core::WIDTH,
             font: 17,
+            path_font: 12,
             opacity: 100,
             english: false,
             startup: false,
@@ -135,6 +137,7 @@ impl Config {
         }
         if !(480..=1200).contains(&self.width)
             || !(14..=19).contains(&self.font)
+            || !(11..=16).contains(&self.path_font)
             || !(70..=100).contains(&self.opacity)
         {
             return Err("请检查外观数值范围 / Check appearance limits".into());
@@ -156,7 +159,7 @@ impl Config {
             );
         }
         if self.version != 1
-            || !(1..=10).contains(&self.rows)
+            || !(1..=20).contains(&self.rows)
             || self.mode > 2
             || hotkey(&self.hotkey).is_none()
         {
@@ -349,7 +352,7 @@ pub fn preview(base: &Config, dir: &Path, web: bool) -> Result<(Config, String),
         }
     } else {
         let old: Legacy = legacy(&dir.join("Settings.json"))?;
-        if let Some(rows @ 1..=10) = old.max_results_to_show {
+        if let Some(rows @ 1..=20) = old.max_results_to_show {
             next.rows = rows
         }
         if let Some(py) = old.should_use_pinyin {
@@ -407,6 +410,20 @@ fn upgrade_profile_roundtrip() {
     cfg.save(&dir).unwrap();
     assert_eq!(Config::load(&dir), cfg);
     fs::remove_dir_all(dir).unwrap();
+}
+#[test]
+fn appearance_limits() {
+    let mut cfg = Config {
+        rows: 20,
+        path_font: 16,
+        ..Config::default()
+    };
+    assert!(cfg.validate().is_ok());
+    cfg.rows = 21;
+    assert!(cfg.validate().is_err());
+    cfg.rows = 1;
+    cfg.path_font = 10;
+    assert!(cfg.validate().is_err());
 }
 #[test]
 fn legacy_settings_defaults() {

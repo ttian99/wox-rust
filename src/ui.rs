@@ -94,8 +94,36 @@ pub unsafe fn frame(h: HWND, c: Colors) {
         DwmSetWindowAttribute(h, attr as _, (&value as *const u32).cast(), 4);
     }
 }
+// Prefer DWM corners and its shadow. Layered windows and legacy DWM
+// need a client region. Windows owns the region after a successful call.
+unsafe fn corners(h: HWND) {
+    use windows_sys::Win32::Graphics::Dwm::*;
+    let corner = DWMWCP_ROUND;
+    let native = DwmSetWindowAttribute(
+        h,
+        DWMWA_WINDOW_CORNER_PREFERENCE as _,
+        (&corner as *const i32).cast(),
+        4,
+    ) >= 0;
+    if native && GetWindowLongW(h, GWL_EXSTYLE) as u32 & WS_EX_LAYERED == 0 {
+        if GetWindowRgnBox(h, &mut zeroed()) != 0 {
+            SetWindowRgn(h, null_mut(), 1);
+        }
+        return;
+    }
+    let mut r: RECT = zeroed();
+    if GetClientRect(h, &mut r) == 0 || r.right <= 0 || r.bottom <= 0 {
+        return;
+    }
+    let diameter = 16 * GetDpiForWindow(h) as i32 / 96;
+    let region = CreateRoundRectRgn(0, 0, r.right + 1, r.bottom + 1, diameter, diameter);
+    if !region.is_null() && SetWindowRgn(h, region, 1) == 0 {
+        DeleteObject(region);
+    }
+}
 unsafe fn update_theme(h: HWND) {
     use windows_sys::Win32::Graphics::Dwm::*;
+    apply_opacity(h);
     let mut c = palette(crate::panel::appearance(|cfg| cfg.theme));
     // Layered windows use the user's whole-window opacity instead of a backdrop.
     let blur = c.blur && crate::panel::appearance(|cfg| cfg.opacity == 100);
@@ -149,15 +177,17 @@ fn contrast() {
         }
     }
 }
-unsafe fn show(h: HWND) {
+unsafe fn apply_opacity(h: HWND) {
     let opacity = crate::panel::appearance(|cfg| cfg.opacity);
     let style = GetWindowLongW(h, GWL_EXSTYLE) as u32;
     if opacity < 100 {
         SetWindowLongW(h, GWL_EXSTYLE, (style | WS_EX_LAYERED) as _);
-        SetLayeredWindowAttributes(h, 0, (opacity as u32 * 255 / 100) as u8, LWA_ALPHA);
+        SetLayeredWindowAttributes(h, 0, ((opacity as u32 * 255 + 50) / 100) as u8, LWA_ALPHA);
     } else if style & WS_EX_LAYERED != 0 {
         SetWindowLongW(h, GWL_EXSTYLE, (style & !WS_EX_LAYERED) as _);
     }
+}
+unsafe fn show(h: HWND) {
     update_theme(h);
     InvalidateRect(h, null(), 1);
     InvalidateRect(GetDlgItem(h, EDIT), null(), 1);
@@ -194,6 +224,42 @@ fn layout(r: RECT, dpi: i32, height: i32, logical_width: i32) -> (i32, i32, i32)
     )
 }
 thread_local! {static DRAG_POSITION:std::cell::Cell<Option<(i32,i32)>>=const{std::cell::Cell::new(None)};}
+fn load_position(dir: &std::path::Path) -> Option<(i32, i32)> {
+    let file = dir.join("position.v1");
+    if file.metadata().ok()?.len() != 8 {
+        return None;
+    }
+    let bytes = std::fs::read(file).ok()?;
+    let [a, b, c, d, e, f, g, h] = bytes.as_slice() else {
+        return None;
+    };
+    Some((
+        i32::from_le_bytes([*a, *b, *c, *d]),
+        i32::from_le_bytes([*e, *f, *g, *h]),
+    ))
+}
+fn save_position(dir: &std::path::Path, (x, y): (i32, i32)) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let tmp = dir.join("position.tmp");
+    std::fs::write(&tmp, [x.to_le_bytes(), y.to_le_bytes()].concat())?;
+    std::fs::rename(tmp, dir.join("position.v1"))
+}
+fn rescale(offset: i32, from: i32, to: i32) -> i32 {
+    (i64::from(offset) * i64::from(to) / i64::from(from.max(1))).clamp(i32::MIN as _, i32::MAX as _)
+        as i32
+}
+#[test]
+fn position_roundtrip() {
+    let root =
+        std::env::temp_dir().join(format!("wox-pos-{:?}", windows::core::GUID::new().unwrap()));
+    save_position(&root, (42, -7)).unwrap();
+    assert_eq!(load_position(&root), Some((42, -7)));
+    assert_eq!(rescale(42, 96, 144), 63);
+    assert_eq!(rescale(i32::MAX, 96, 192), i32::MAX);
+    std::fs::write(root.join("position.v1"), [0]).unwrap();
+    assert_eq!(load_position(&root), None);
+    std::fs::remove_dir_all(root).unwrap();
+}
 unsafe fn position(h: HWND, monitor: HMONITOR, flags: u32) {
     let mut info: MONITORINFO = zeroed();
     info.cbSize = size_of::<MONITORINFO>() as _;
@@ -218,8 +284,12 @@ unsafe fn position(h: HWND, monitor: HMONITOR, flags: u32) {
         1 => (left, r.top + (r.bottom - r.top - height).max(0) / 2),
         2 => DRAG_POSITION.get().map_or((left, top), |(dx, dy)| {
             (
-                r.left.saturating_add(dx).clamp(r.left, r.right - width),
-                r.top.saturating_add(dy).clamp(r.top, r.bottom - height),
+                r.left
+                    .saturating_add(rescale(dx, 96, x as i32))
+                    .clamp(r.left, r.right - width),
+                r.top
+                    .saturating_add(rescale(dy, 96, y as i32))
+                    .clamp(r.top, r.bottom - height),
             )
         }),
         _ => (left, top),
@@ -285,11 +355,7 @@ unsafe fn paint_buffered(h: HWND, target: HDC) {
     crate::panel::paint(h, dc);
     // Keep the outline visible even where the system shadow fades out.
     let c = colors();
-    let outline = if crate::themes::dark(c.bg) {
-        0x806951
-    } else {
-        0xc6af98
-    };
+    let outline = c.edge;
     SetDCBrushColor(dc, outline);
     FrameRect(dc, &r, GetStockObject(DC_BRUSH));
     if !prev.is_null() {
@@ -338,6 +404,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
         WM_SHOWWINDOW if a == 0 => crate::panel::cancel(h),
         WM_CLIPBOARDUPDATE => crate::panel::clip_update(h),
         WM_MOUSEMOVE => crate::panel::pointer(h, b),
+        windows_sys::Win32::UI::Controls::WM_MOUSELEAVE => crate::panel::leave(h),
         WM_MOUSEWHEEL => crate::panel::wheel(h, a),
         WM_RBUTTONUP if (b >> 16) as i16 as i32 * 96 < 60 * GetDpiForWindow(h) as i32 => {
             let mut pt = POINT {
@@ -391,7 +458,15 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
             if GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut info) != 0
                 && GetWindowRect(h, &mut r) != 0
             {
-                DRAG_POSITION.set(Some((r.left - info.rcWork.left, r.top - info.rcWork.top)));
+                let dpi = GetDpiForWindow(h) as i32;
+                let offset = (
+                    rescale(r.left - info.rcWork.left, dpi, 96),
+                    rescale(r.top - info.rcWork.top, dpi, 96),
+                );
+                DRAG_POSITION.set(Some(offset));
+                if crate::panel::appearance(|cfg| cfg.placement == 2) {
+                    let _ = save_position(&crate::worker::home(), offset);
+                }
                 crate::panel::work_area(
                     info.rcWork.top,
                     info.rcWork.bottom,
@@ -412,10 +487,11 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
             SendMessageW(h, WM_SIZE, 0, 0);
         }
         WM_SIZE => {
+            corners(h);
             let d = GetDpiForWindow(h) as i32;
             let mut r: RECT = zeroed();
             GetClientRect(h, &mut r);
-            let margin = 18 * d / 96;
+            let margin = 22 * d / 96;
             MoveWindow(
                 GetDlgItem(h, EDIT),
                 margin,
@@ -689,6 +765,7 @@ pub fn run() {
             std::process::exit(3)
         }
         let session = crate::recovery::Session::start();
+        DRAG_POSITION.set(load_position(&crate::worker::home()));
         let (h, edit) = create_window();
         crate::panel::init(h);
         if !tray(h, NIM_ADD) {
@@ -787,22 +864,7 @@ unsafe fn create_window() -> (HWND, HWND) {
         null(),
     );
     assert!(!h.is_null());
-    use windows_sys::Win32::Graphics::Dwm::*;
-    // Keep the class shadow as a fallback on systems without DWM composition.
-    let margins = windows_sys::Win32::UI::Controls::MARGINS {
-        cxLeftWidth: 1,
-        cxRightWidth: 1,
-        cyTopHeight: 1,
-        cyBottomHeight: 1,
-    };
-    DwmExtendFrameIntoClientArea(h, &margins);
-    let corner = DWMWCP_ROUND;
-    DwmSetWindowAttribute(
-        h,
-        DWMWA_WINDOW_CORNER_PREFERENCE as _,
-        (&corner as *const i32).cast(),
-        size_of::<i32>() as _,
-    );
+    update_theme(h);
     let edit = CreateWindowExW(
         0,
         w!("EDIT"),

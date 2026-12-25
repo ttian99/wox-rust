@@ -16,6 +16,7 @@ struct Panel {
     everything: Option<bool>,
     work: Option<(i32, i32, usize)>,
     pointer: Option<isize>,
+    hover: Option<usize>,
     wheel_delta: i32,
     clips: crate::clips::History,
     cfg: crate::config::Config,
@@ -132,6 +133,7 @@ impl Panel {
             .collect()
     }
     fn search(&mut self) {
+        self.hover = None;
         if let Some(o) = &self.overlay {
             if let [Action::RunArgs(app)] = o.actions.as_slice() {
                 self.selected = 0;
@@ -240,6 +242,11 @@ impl Panel {
             self.selected = 0;
             self.top = 0;
             for (index, (name, id, action)) in rows.into_iter().enumerate() {
+                let marks = file_marks(
+                    &name,
+                    q.split_once(char::is_whitespace)
+                        .map_or(q, |(_, tail)| tail),
+                );
                 self.tools.push(action);
                 self.rows_data.push(App {
                     name,
@@ -250,7 +257,7 @@ impl Panel {
                 self.hits.push(Hit {
                     index,
                     score: 0,
-                    marks: vec![],
+                    marks,
                 });
             }
             return;
@@ -410,16 +417,16 @@ pub unsafe fn init(h: HWND) {
         }));
     })
 }
-const FOOTER: i32 = 23;
+const FOOTER: i32 = 26;
 fn capacity(space: i32, dpi: i32) -> usize {
     ((space * 96 / dpi.max(1) - 63 - FOOTER) / 50).max(1) as usize
 }
 #[test]
 fn compact_idle_panel() {
     let mut p = Panel::default();
-    assert_eq!(p.divider() + FOOTER, 77);
+    assert_eq!(p.divider() + FOOTER, 80);
     p.busy = true;
-    assert_eq!(p.divider() + FOOTER, 136);
+    assert_eq!(p.divider() + FOOTER, 139);
     p.busy = false;
     p.error = "error".into();
     assert_eq!(p.divider(), 113);
@@ -454,6 +461,8 @@ fn compact_screen() {
         .collect();
     p.navigate(3);
     assert_eq!(p.row_at(110), Some(3));
+    assert_eq!(p.shortcut_row(49), Some(2));
+    assert_eq!(p.shortcut_row(57), None);
     assert_eq!(p.row_at(160), None);
 }
 pub unsafe fn height(d: i32) -> i32 {
@@ -726,6 +735,49 @@ fn highlight_runs() {
     );
     assert_eq!(marked_runs(text, &[0, 1], 2).next(), Some(0..1));
 }
+// Keep the filename and nearest directory before sacrificing the root.
+fn short_path(s: &str, fits: impl Fn(&str) -> bool) -> std::borrow::Cow<'_, str> {
+    use std::borrow::Cow;
+    if !std::path::Path::new(s).is_absolute() || fits(s) {
+        return Cow::Borrowed(s);
+    }
+    let trimmed = s.trim_end_matches(['\\', '/']);
+    let Some((parent, name)) = trimmed.rsplit_once(['\\', '/']) else {
+        return Cow::Borrowed(s);
+    };
+    let dir = parent.rsplit(['\\', '/']).next().unwrap_or_default();
+    let root = s.split(['\\', '/']).next().unwrap_or_default();
+    if !dir.is_empty() && dir != root {
+        let tail = format!(r"…\{dir}\{name}");
+        if !root.is_empty() {
+            let rooted = format!(r"{root}\{tail}");
+            if fits(&rooted) {
+                return Cow::Owned(rooted);
+            }
+        }
+        if fits(&tail) {
+            return Cow::Owned(tail);
+        }
+    }
+    let tail = format!(r"…\{name}");
+    if fits(&tail) {
+        return Cow::Owned(tail);
+    }
+    Cow::Borrowed(name)
+}
+#[test]
+fn compact_paths() {
+    let path = r"C:\long-folder\工作\📁.txt";
+    assert_eq!(
+        short_path(path, |s| s.chars().count() <= 13),
+        r"C:\…\工作\📁.txt"
+    );
+    assert_eq!(short_path(path, |s| s.chars().count() <= 7), r"…\📁.txt");
+    assert_eq!(
+        short_path("https://example.org", |_| false),
+        "https://example.org"
+    );
+}
 unsafe fn line(dc: HDC, rect: RECT, size: i32, color: u32, s: &str, marks: &[usize]) {
     draw_text(dc, rect, size, color, s, marks, crate::ui::colors().accent)
 }
@@ -948,7 +1000,19 @@ pub unsafe fn paint(h: HWND, dc: HDC) {
             );
         }
         if p.cfg.footer {
-            let hint = if p.entering_args() {
+            let hint = if p.offline && !p.hits.is_empty() && p.overlay.is_none() {
+                if p.cfg.english {
+                    "Everything offline · Local results only"
+                } else {
+                    "Everything 离线 · 仅显示本地结果"
+                }
+            } else if p.pending && !p.hits.is_empty() && p.overlay.is_none() {
+                if p.cfg.english {
+                    "Searching files…"
+                } else {
+                    "文件搜索中…"
+                }
+            } else if p.entering_args() {
                 "Enter  运行 / Run      Esc  取消 / Cancel"
             } else if p.overlay.is_none() && p.query.raw.trim() == ":" {
                 if p.cfg.english {
@@ -980,7 +1044,7 @@ pub unsafe fn paint(h: HWND, dc: HDC) {
                     right: rc.right - scale(if p.hits.len() > 1 { 96 } else { 20 }),
                     ..box_at(22, footer + 1, footer + FOOTER)
                 },
-                scale(11),
+                scale(12),
                 colors.muted,
                 hint,
                 &[],
@@ -1004,25 +1068,77 @@ pub unsafe fn paint(h: HWND, dc: HDC) {
             return;
         }
         if !p.error.is_empty() || p.hits.is_empty() {
-            let note = if !p.error.is_empty() {
-                p.error.clone()
+            let label = |cn, en| if p.cfg.english { en } else { cn };
+            let (icon, note, detail) = if !p.error.is_empty() {
+                (
+                    0xe7ba,
+                    p.error.as_str(),
+                    label(
+                        "请检查输入或目标后重试",
+                        "Check the input or target and try again",
+                    ),
+                )
             } else if p.overlay.is_some() {
-                "无匹配记录 / No entries".into()
+                (
+                    0xe721,
+                    label("无匹配记录", "No entries"),
+                    label("按 Esc 返回", "Press Esc to go back"),
+                )
             } else if p.busy {
-                "正在索引 / Indexing…".into()
+                (
+                    0xe895,
+                    label("正在建立程序索引…", "Indexing apps…"),
+                    label("完成后自动更新结果", "Results refresh automatically"),
+                )
             } else if p.pending {
-                "正在搜索 / Searching…".into()
+                (
+                    0xe721,
+                    label("正在搜索文件…", "Searching files…"),
+                    label("可以继续输入", "Keep typing to refine your search"),
+                )
             } else if p.offline {
-                "Everything 不可用 / Offline".into()
+                (
+                    0xe7ba,
+                    label("Everything 不可用", "Everything unavailable"),
+                    label(
+                        "检查 Everything 和 Everything64.dll 后重新输入",
+                        "Check Everything and Everything64.dll, then retry",
+                    ),
+                )
             } else {
-                "无匹配结果 / No results".into()
+                (
+                    0xe721,
+                    label("没有匹配结果", "No results"),
+                    label(
+                        "试试更短的关键词，或输入 : 查看命令",
+                        "Try fewer words or type : for commands",
+                    ),
+                )
             };
+            glyph(
+                dc,
+                RECT {
+                    right: scale(54),
+                    ..box_at(22, 60, 109)
+                },
+                icon,
+                scale(21),
+                colors.accent,
+            );
             line(
                 dc,
-                box_at(22, 60, 110),
-                scale(14),
-                crate::ui::colors().muted,
-                &note,
+                box_at(66, 61, 86),
+                scale(p.cfg.font),
+                colors.text,
+                note,
+                &[],
+            );
+            line(
+                dc,
+                box_at(66, 86, 108),
+                scale(p.cfg.path_font),
+                colors.subtitle,
+                detail,
                 &[],
             );
             return;
@@ -1035,6 +1151,19 @@ pub unsafe fn paint(h: HWND, dc: HDC) {
             } else {
                 colors.accent
             };
+            if p.hover == Some(i) && !selected {
+                pill(
+                    dc,
+                    RECT {
+                        left: scale(8),
+                        right: rc.right - scale(8),
+                        top: scale(y),
+                        bottom: scale(y + 49),
+                    },
+                    scale(16),
+                    colors.side,
+                );
+            }
             if i == p.selected {
                 pill(
                     dc,
@@ -1099,7 +1228,7 @@ pub unsafe fn paint(h: HWND, dc: HDC) {
                     accent,
                 );
             }
-            let text_right = if i < 9 {
+            let text_right = if i - p.top < 9 {
                 let mut key = box_at(0, y + 12, y + 38);
                 key.left = rc.right - scale(70);
                 if i == p.selected {
@@ -1124,7 +1253,7 @@ pub unsafe fn paint(h: HWND, dc: HDC) {
                     } else {
                         colors.muted
                     },
-                    &format!("Alt+{}", i + 1),
+                    &format!("Alt+{}", i - p.top + 1),
                     &[],
                 );
                 key.left - scale(8)
@@ -1135,7 +1264,7 @@ pub unsafe fn paint(h: HWND, dc: HDC) {
                 dc,
                 RECT {
                     right: text_right,
-                    ..box_at(64, y + 1, y + 27)
+                    ..box_at(66, y + 2, y + 26)
                 },
                 scale(p.cfg.font),
                 if selected { colors.active } else { colors.text },
@@ -1143,19 +1272,28 @@ pub unsafe fn paint(h: HWND, dc: HDC) {
                 &hit.marks,
                 accent,
             );
+            let path_size = scale(p.cfg.path_font);
+            let old = SelectObject(dc, draw_font(path_size, false));
+            let subtitle = short_path(&app.id, |part| {
+                let wide: Vec<_> = part.encode_utf16().take(8192).collect();
+                let mut bounds = zeroed();
+                GetTextExtentPoint32W(dc, wide.as_ptr(), wide.len() as i32, &mut bounds) != 0
+                    && bounds.cx <= text_right - scale(66)
+            });
+            SelectObject(dc, old);
             line(
                 dc,
                 RECT {
                     right: text_right,
-                    ..box_at(64, y + 25, y + 48)
+                    ..box_at(66, y + 26, y + 48)
                 },
-                scale((p.cfg.font - 5).clamp(12, 13)),
+                scale(p.cfg.path_font),
                 if selected && colors.active != colors.text {
                     colors.active
                 } else {
                     colors.subtitle
                 },
-                &app.id,
+                &subtitle,
                 &[],
             );
         }
@@ -1166,6 +1304,7 @@ use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::{Input::KeyboardAndMouse::*, Shell::ShellExecuteW};
 impl Panel {
     fn navigate(&mut self, delta: isize) {
+        self.hover = None;
         self.locked = true;
         self.selected = self
             .selected
@@ -1402,6 +1541,11 @@ unsafe fn execute(h: HWND, a: Option<Action>) {
     refresh(h)
 }
 impl Panel {
+    fn shortcut_row(&self, key: u16) -> Option<usize> {
+        let offset = key.checked_sub(49)? as usize;
+        (offset < 9 && offset < self.rows() && self.top + offset < self.hits.len())
+            .then_some(self.top + offset)
+    }
     fn row_at(&self, y: i32) -> Option<usize> {
         if y < 60 || !self.error.is_empty() {
             return None;
@@ -1410,6 +1554,7 @@ impl Panel {
         (row < self.rows() && self.top + row < self.hits.len()).then_some(self.top + row)
     }
     fn wheel(&mut self, delta: i32) -> bool {
+        self.hover = None;
         self.wheel_delta += delta;
         let steps = self.wheel_delta / 120;
         self.wheel_delta %= 120;
@@ -1434,20 +1579,31 @@ impl Panel {
 unsafe fn mouse_y(h: HWND, b: isize) -> i32 {
     (b >> 16) as i16 as i32 * 96 / GetDpiForWindow(h) as i32
 }
+pub unsafe fn leave(h: HWND) {
+    if PANEL.with_borrow_mut(|p| {
+        p.pointer = None;
+        p.hover.take().is_some()
+    }) {
+        InvalidateRect(h, std::ptr::null(), 1);
+    }
+}
 pub unsafe fn pointer(h: HWND, b: isize) {
     let changed = PANEL.with_borrow_mut(|p| {
         if p.pointer.replace(b) == Some(b) {
             return false;
         }
-        let Some(i) = p.row_at(mouse_y(h, b)) else {
-            return false;
-        };
-        if i == p.selected {
-            return false;
+        let next = p.row_at(mouse_y(h, b));
+        let changed = next != p.hover;
+        p.hover = next;
+        if changed && next.is_some() {
+            TrackMouseEvent(&mut TRACKMOUSEEVENT {
+                cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as _,
+                dwFlags: TME_LEAVE,
+                hwndTrack: h,
+                dwHoverTime: 0,
+            });
         }
-        p.selected = i;
-        p.locked = true;
-        true
+        changed
     });
     if changed {
         InvalidateRect(h, std::ptr::null(), 1);
@@ -1633,7 +1789,9 @@ pub unsafe fn key(h: HWND, key: u16, alt: bool) -> bool {
     }
     if alt {
         if (49..=57).contains(&key) {
-            execute(h, PANEL.with_borrow(|p| p.action((key - 49) as usize)));
+            if let Some(action) = PANEL.with_borrow(|p| p.action(p.shortcut_row(key)?)) {
+                execute(h, Some(action));
+            }
             return true;
         }
         return false;
@@ -2417,6 +2575,12 @@ pub unsafe fn apply(h: HWND, c: crate::config::Config, logging: bool) {
 #[cfg(test)]
 pub mod bench {
     use super::*;
+    pub fn opacity(n: u8) {
+        PANEL.with_borrow_mut(|p| p.cfg.opacity = n);
+    }
+    pub fn cursor() -> (usize, Option<usize>) {
+        PANEL.with_borrow(|p| (p.selected, p.hover))
+    }
     pub fn fixture() {
         PANEL.with_borrow_mut(|p| {
             p.idx = Index::new(

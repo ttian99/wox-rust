@@ -67,7 +67,7 @@ impl Drop for Icon {
         }
     }
 }
-#[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Default, Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum IconSize {
     #[default]
     Normal,
@@ -212,9 +212,7 @@ pub struct Worker {
     pub rx: Receiver<Event>,
     refresh: SyncSender<()>,
     icons: SyncSender<(String, IconSize)>,
-    icon_size: IconSize,
-    order: std::collections::VecDeque<String>,
-    cache: HashMap<String, Option<Icon>>,
+    caches: HashMap<IconSize, IconCache>,
 }
 // Catch only one request at a time. A failed source must not terminate its queue.
 pub fn guarded<T>(job: impl FnOnce() -> T) -> Option<T> {
@@ -233,6 +231,11 @@ fn failed_request_keeps_queue_alive() {
     .join()
     .unwrap();
     assert_eq!(results, [None, Some(1)]);
+}
+#[derive(Default)]
+struct IconCache {
+    order: std::collections::VecDeque<String>,
+    icons: HashMap<String, Option<Icon>>,
 }
 impl Worker {
     pub fn start(wake: impl Fn() + Send + Clone + 'static) -> Self {
@@ -407,42 +410,40 @@ impl Worker {
             rx,
             refresh,
             icons,
-            icon_size: Default::default(),
-            order: Default::default(),
-            cache: HashMap::new(),
+            caches: HashMap::new(),
         }
     }
     pub fn rebuild(&self) {
         let _ = self.refresh.try_send(());
     }
     pub fn insert(&mut self, id: String, size: IconSize, i: Icon) {
-        if self.icon_size == size && self.cache.contains_key(&id) {
-            self.cache.insert(id, Some(i));
+        if let Some(slot) = self
+            .caches
+            .get_mut(&size)
+            .and_then(|cache| cache.icons.get_mut(&id))
+        {
+            *slot = Some(i);
         }
     }
     pub fn icon(&mut self, id: &str, px: i32) -> usize {
         let size = IconSize::for_pixels(px);
-        if self.icon_size != size {
-            self.order.clear();
-            self.cache.clear();
-            self.icon_size = size;
-        }
-        if let Some(i) = self.cache.get(id) {
-            if let Some(pos) = self.order.iter().position(|x| x == id) {
-                let key = self.order.remove(pos).unwrap();
-                self.order.push_back(key);
+        let cache = self.caches.entry(size).or_default();
+        if let Some(i) = cache.icons.get(id) {
+            if let Some(pos) = cache.order.iter().position(|x| x == id) {
+                let key = cache.order.remove(pos).unwrap();
+                cache.order.push_back(key);
             }
             return i.as_ref().map_or(0, |i| i.0);
         }
 
         if self.icons.try_send((id.to_owned(), size)).is_ok() {
-            if self.cache.len() >= if size == IconSize::Jumbo { 32 } else { 96 } {
-                if let Some(old) = self.order.pop_front() {
-                    self.cache.remove(&old);
+            if cache.icons.len() >= if size == IconSize::Jumbo { 24 } else { 64 } {
+                if let Some(old) = cache.order.pop_front() {
+                    cache.icons.remove(&old);
                 }
             }
-            self.order.push_back(id.to_owned());
-            self.cache.insert(id.to_owned(), None);
+            cache.order.push_back(id.to_owned());
+            cache.icons.insert(id.to_owned(), None);
         }
         0
     }

@@ -81,7 +81,7 @@ const PAGES: [&[i32]; 9] = [
     &[4, 79, 80, 110, 111, 112, 113, 114, 116, 120, 121],
     &[
         35, 81, 36, 37, 38, 82, 83, 84, 85, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170,
-        171, 172, 173, 174, 180, 181, 182,
+        171, 172, 173, 174, 180, 181, 182, 183, 219,
     ],
     &[86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97],
     &[130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140],
@@ -292,6 +292,7 @@ unsafe fn populate(h: HWND, c: &Config) {
         (33, c.index.exclude.join("\r\n")),
         (36, c.width.to_string()),
         (37, c.font.to_string()),
+        (219, c.path_font.to_string()),
         (38, c.opacity.to_string()),
         (39, c.aliases.clone()),
     ] {
@@ -372,6 +373,7 @@ unsafe fn read(h: HWND) -> Result<Config, String> {
         version: 1,
         width: text(h, 36).parse().unwrap_or(0),
         font: text(h, 37).parse().unwrap_or(0),
+        path_font: text(h, 219).parse().unwrap_or(0),
         opacity: text(h, 38).parse().unwrap_or(0),
         theme: SendDlgItemMessageW(h, 35, CB_GETCURSEL, 0, 0) as u8,
         index: crate::catalog::Rules {
@@ -514,9 +516,13 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
         }
         WM_HSCROLL if !((b as HWND).is_null()) => {
             let id = GetDlgCtrlID(b as HWND);
-            if (180..=182).contains(&id) {
+            if (180..=183).contains(&id) {
                 let n = SendMessageW(b as HWND, TBM_GETPOS, 0, 0);
-                SetDlgItemTextW(h, id - 144, wide(&n.to_string()).as_ptr());
+                SetDlgItemTextW(
+                    h,
+                    if id == 183 { 219 } else { id - 144 },
+                    wide(&n.to_string()).as_ptr(),
+                );
             }
             0
         }
@@ -662,7 +668,12 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
                     let mode = if a == 174 { 0 } else { (a & 65535) - 160 };
                     if a == 174 {
                         let def = Config::default();
-                        for (id, n) in [(36, def.width), (37, def.font), (38, def.opacity as i32)] {
+                        for (id, n) in [
+                            (36, def.width),
+                            (37, def.font),
+                            (219, def.path_font),
+                            (38, def.opacity as i32),
+                        ] {
                             SetDlgItemTextW(h, id, wide(&n.to_string()).as_ptr());
                         }
                     }
@@ -670,7 +681,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
                     view::select(h, mode as u8);
                     Ok(())
                 }
-                36..=38 if a >> 16 == EN_CHANGE as usize => {
+                36..=38 | 219 if a >> 16 == EN_CHANGE as usize => {
                     view::sync_bar(h, (a & 65535) as i32);
                     Ok(())
                 }
@@ -703,8 +714,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
                 113 | 114 | 116 => WEB.edit(h, (a & 65535) - 110),
                 93..=97 => ALIAS.edit(h, (a & 65535) - 90),
                 196 | 197 => {
-                    let n = text(h, 11).parse::<i32>().unwrap_or(6).clamp(1, 10);
-                    let next = (n + if a == 196 { -1 } else { 1 }).clamp(1, 10);
+                    let n = text(h, 11).parse::<i32>().unwrap_or(6).clamp(1, 20);
+                    let next = (n + if a == 196 { -1 } else { 1 }).clamp(1, 20);
                     SetDlgItemTextW(h, 11, wide(&next.to_string()).as_ptr());
                     Ok(())
                 }
@@ -1013,7 +1024,13 @@ pub unsafe fn show(owner: HWND) {
         add(id, "STATIC", title, x, y, width, 24, 0);
     };
     caption(70, label("唤起快捷键", "Shortcut"), 24, 82, 260);
-    caption(71, label("结果行数（1–10）", "Rows (1–10)"), 312, 82, 255);
+    caption(
+        71,
+        label("最多显示（1–20 行）", "Max rows (1–20)"),
+        312,
+        82,
+        255,
+    );
     add(10, "EDIT", &c.hotkey, 24, 110, 260, 29, WS_BORDER | 128);
     add(
         11,
@@ -1059,7 +1076,7 @@ pub unsafe fn show(owner: HWND) {
             vec![
                 label("靠上", "Upper"),
                 label("居中", "Center"),
-                label("记住拖动位置（本次运行）", "Remember this session"),
+                label("记住拖动位置", "Remember position"),
             ],
             c.placement as usize,
         ),
@@ -1424,18 +1441,14 @@ pub unsafe fn show(owner: HWND) {
             label("窗口宽度（480–1200）", "Width (480–1200)"),
             c.width,
         ),
-        (
-            37,
-            label("结果字号（14–19）", "Result font (14–19)"),
-            c.font,
-        ),
+        (37, label("标题字号（14–19）", "Title font (14–19)"), c.font),
         (
             38,
             label("不透明度（70–100%）", "Opacity (70–100%)"),
             c.opacity as i32,
         ),
     ] {
-        let y = 316 + (id - 36) * 36;
+        let y = 314 + (id - 36) * 36;
         let bar = add(id + 144, "msctls_trackbar32", "", 225, y - 3, 270, 28, 16);
         let (min, max) = match id {
             36 => (480, 1200),
@@ -1459,14 +1472,25 @@ pub unsafe fn show(owner: HWND) {
     }
     caption(
         85,
-        label(
-            "可在设置中预览主题。保存后，搜索窗口下次唤起时生效。",
-            "Defaults 800 / 17 / 100%. Save and reopen to apply.",
-        ),
+        label("路径字号（11–16）", "Path font (11–16)"),
         24,
         422,
-        568,
+        198,
     );
+    let bar = add(183, "msctls_trackbar32", "", 225, 419, 270, 28, 16);
+    SendMessageW(bar, TBM_SETRANGEMIN, 0, 11);
+    SendMessageW(bar, TBM_SETRANGEMAX, 1, 16);
+    add(
+        219,
+        "EDIT",
+        &c.path_font.to_string(),
+        512,
+        418,
+        84,
+        28,
+        WS_BORDER | 8192,
+    );
+    view::sync_bar(h, 219);
     let raw = add(39, "EDIT", &c.aliases, 0, 0, 0, 0, multi);
     ShowWindow(raw, SW_HIDE);
     caption(
@@ -1946,6 +1970,8 @@ fn preferences_roundtrip() {
         assert!(read(h).is_err());
         SetDlgItemTextW(h, 36, w!("960"));
         SetDlgItemTextW(h, 37, w!("19"));
+        SetDlgItemTextW(h, 219, w!("15"));
+        assert_eq!(read(h).unwrap().path_font, 15);
         SetDlgItemTextW(h, 38, w!("80"));
         SendDlgItemMessageW(h, 35, CB_SETCURSEL, 2, 0);
         let cfg = read(h).unwrap();

@@ -50,7 +50,7 @@ pub(super) unsafe fn fonts(h: HWND) {
     for (id, _) in items {
         let font = match id {
             61 | 62 => heading,
-            64 | 65 | 200..=206 | 151 | 121 | 85 | 78 => hint,
+            64 | 65 | 200..=206 | 151 | 121 | 78 => hint,
             73 | 74 | 150 | 152 | 153 => group,
             _ => body,
         };
@@ -385,7 +385,7 @@ pub(super) unsafe fn tile(h: HWND, item: &DRAWITEMSTRUCT) {
         panel::pill(dc, row, px(8), theme.selection);
         let size = text(h, 37).parse::<i32>().unwrap_or(17).clamp(14, 19);
         let title = font(size);
-        let small = font(12);
+        let small = font(text(h, 219).parse::<i32>().unwrap_or(12).clamp(11, 16));
         SelectObject(dc, title);
         let left = q.left + px(10);
         label(dc, RECT { left, ..q }, "wox", theme.query, 0);
@@ -464,7 +464,13 @@ pub(super) unsafe fn tile(h: HWND, item: &DRAWITEMSTRUCT) {
 }
 pub(super) unsafe fn sync_bar(h: HWND, id: i32) {
     if let Ok(n) = text(h, id).parse::<i32>() {
-        SendDlgItemMessageW(h, id + 144, TBM_SETPOS, 1, n as isize);
+        SendDlgItemMessageW(
+            h,
+            if id == 219 { 183 } else { id + 144 },
+            TBM_SETPOS,
+            1,
+            n as isize,
+        );
     }
     let sample = GetDlgItem(h, 173);
     if !sample.is_null() {
@@ -528,7 +534,7 @@ pub(super) unsafe fn register(
     if kind == "BUTTON" && style == 3 {
         SetWindowSubclass(child, Some(toggle), 1, 0);
     }
-    if (180..=182).contains(&id) {
+    if (180..=183).contains(&id) {
         SetWindowSubclass(child, Some(slider), 1, 0);
     }
     if kind == "EDIT" && w > 0 {
@@ -587,7 +593,7 @@ pub(super) unsafe fn layout(h: HWND) {
         };
         if matches!(
             id,
-            10 | 11 | 32 | 36..=38 | 91 | 92 | 111 | 112 | 131 | 132 | 209
+            10 | 11 | 32 | 36..=38 | 91 | 92 | 111 | 112 | 131 | 132 | 209 | 219
         ) {
             if !matches!(id, 91 | 92 | 111 | 112 | 131 | 132) {
                 top -= (px(32) - height) / 2;
