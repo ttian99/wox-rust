@@ -27,7 +27,7 @@ function Invoke-InstallCase($case,$action,$file,$code){
     $log="$env:RUNNER_TEMP\$case.log"
     $p=Start-Process "$env:SystemRoot\System32\msiexec.exe" -WindowStyle Hidden -PassThru -Wait -ArgumentList "$action `"$path`" /qn /norestart /l*v `"$log`""
     if($p.ExitCode -ne $code){throw "$case exit $($p.ExitCode)"}
-    if($case -eq 'downgrade' -and !(Select-String $log -SimpleMatch 'A newer version of Wox Rust is already installed.' -Quiet)){throw 'Missing downgrade detection'}
+    if($case -eq 'downgrade' -and !(Select-String -LiteralPath $log -SimpleMatch -Pattern 'A newer version of Wox Rust is already installed.' -Quiet)){throw 'Missing downgrade detection'}
 }
 Invoke-InstallCase install /i $baseline 0
 if((Get-Item $exe).VersionInfo.ProductVersion -ne $previous){throw 'Baseline installation failed'}
