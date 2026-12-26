@@ -8,6 +8,8 @@ impl Panel {
                 self.selected = 0;
                 self.top = 0;
                 self.hits = vec![Hit {
+                    reason: "",
+                    personalized: false,
                     index: 0,
                     score: 0,
                     marks: vec![],
@@ -33,7 +35,10 @@ impl Panel {
             self.save_clips();
         }
         let q = self.query.raw.trim();
-        let rows = if let Some(term) = crate::core::arguments(q, ":plug") {
+        let app_scope = crate::core::arguments(q, ":app").map(str::trim);
+        let rows = if app_scope.is_some() {
+            vec![]
+        } else if let Some(term) = crate::core::arguments(q, ":plug") {
             if self.external.is_empty() {
                 crate::plugins::rows(&self.cfg.plugins, term)
             } else {
@@ -152,6 +157,8 @@ impl Panel {
                     source: Source::File,
                 });
                 self.hits.push(Hit {
+                    reason: "",
+                    personalized: false,
                     index,
                     score: 0,
                     marks,
@@ -168,7 +175,8 @@ impl Panel {
         };
         self.rows_data.clear();
         self.hits = if self.cfg.programs && !crate::filters::explicit(q) {
-            crate::worker::guarded(|| self.idx.candidates(&self.query.raw)).unwrap_or_default()
+            crate::worker::guarded(|| self.idx.candidates(app_scope.unwrap_or(q)))
+                .unwrap_or_default()
         } else {
             vec![]
         };
@@ -176,39 +184,58 @@ impl Panel {
         let mut files = Vec::with_capacity(self.files.len());
         let q = self.query.raw.trim();
         // Only absolute local paths participate in ordinary search. Commands stay behind @.
-        if !self.cfg.aliases.is_empty()
+        if app_scope.is_none()
+            && !q.is_empty()
+            && !self.cfg.aliases.is_empty()
             && self.cfg.programs
             && !crate::filters::explicit(q)
             && let Ok(aliases) = crate::tools::aliases(&self.cfg.aliases)
-            && let Some(id) = aliases.get(&q.to_lowercase())
-            && std::path::Path::new(id).is_absolute()
-            && !id.starts_with(['\\', '/'])
         {
-            if let Some(hit) = self
-                .hits
-                .iter_mut()
-                .find(|hit| programs[hit.index].id.eq_ignore_ascii_case(id))
+            let prefix = q.to_lowercase();
+            for (key, id) in aliases
+                .range(prefix.clone()..)
+                .take_while(|(name, _)| name.starts_with(&prefix))
             {
-                hit.score = 1200;
-            } else {
-                self.hits.push(Hit {
-                    index: programs.len(),
-                    marks: vec![],
-                    score: 1200,
-                });
-                files.push(App {
-                    name: std::path::Path::new(id)
-                        .file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .into_owned(),
-                    id: id.to_string(),
-                    alias: String::new(),
-                    source: Source::File,
-                });
+                if !std::path::Path::new(id).is_absolute() || id.starts_with(['\\', '/']) {
+                    continue;
+                }
+                let bonus = if *key == prefix { 1200 } else { 760 };
+                if let Some(hit) = self.hits.iter_mut().find(|hit| {
+                    programs
+                        .get(hit.index)
+                        .is_some_and(|a| a.id.eq_ignore_ascii_case(id))
+                }) {
+                    if hit.score < bonus {
+                        hit.score = bonus;
+                        hit.reason = "别名/Alias";
+                    }
+                } else {
+                    self.hits.push(Hit {
+                        reason: "别名/Alias",
+                        personalized: false,
+                        index: programs.len() + files.len(),
+                        marks: vec![],
+                        score: bonus,
+                    });
+                    files.push(App {
+                        name: std::path::Path::new(id)
+                            .file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .into_owned(),
+                        id: id.to_string(),
+                        alias: String::new(),
+                        source: Source::File,
+                    });
+                }
             }
         }
-        for (n, id) in self.files.iter().enumerate() {
+        for (n, id) in self
+            .files
+            .iter()
+            .filter(|_| app_scope.is_none())
+            .enumerate()
+        {
             let name = std::path::Path::new(id)
                 .file_name()
                 .unwrap_or_default()
@@ -221,6 +248,8 @@ impl Panel {
                 300
             } - n as i32;
             self.hits.push(Hit {
+                reason: "文件/File",
+                personalized: false,
                 index: programs.len() + files.len(),
                 marks,
                 score,
@@ -244,6 +273,7 @@ impl Panel {
         let pin = self.records.pins.get(&crate::records::keyword(q));
         let sorted = sorted_query(q);
         let preferred = self.records.preferred(q);
+        let today = crate::records::today();
         for hit in &mut self.hits {
             if sorted {
                 hit.score = -(hit.index as i32);
@@ -251,21 +281,32 @@ impl Panel {
             }
             let id = &app(hit.index).id;
             let count = self.records.counts.get(id).copied().unwrap_or_default();
+            let mut signal = 0;
             if !self.records.disabled && count > 0 {
-                hit.score += usage_bonus(count, app(hit.index).source != Source::File);
+                signal += usage_bonus(count, app(hit.index).source != Source::File);
                 if let Some(pos) = self
                     .records
                     .launches
                     .iter()
                     .position(|(recent, _)| recent == id)
                 {
-                    hit.score += 40 - 2 * pos as i32;
+                    signal += 40 - 2 * pos as i32;
                 }
             }
             if preferred == Some(id) {
-                hit.score += 65;
+                signal += 65;
             }
+            let age = self
+                .records
+                .last_used
+                .get(id)
+                .map_or(0, |d| today.saturating_sub(*d));
+            let weight = crate::records::decay(signal, age);
+            hit.score += weight;
+            hit.personalized = weight > 0;
             if pin == Some(id) {
+                hit.reason = "置顶/Pinned";
+                hit.personalized = false;
                 hit.score = 10000
             }
         }

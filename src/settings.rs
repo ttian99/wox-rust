@@ -88,7 +88,7 @@ const PAGES: [&[i32]; 9] = [
         10, 11, 12, 20, 21, 22, 70, 71, 72, 73, 190, 191, 192, 193, 194, 195, 196, 197,
     ],
     &[
-        24, 25, 26, 27, 28, 29, 74, 200, 201, 202, 203, 204, 205, 206, 207,
+        24, 25, 26, 27, 28, 29, 74, 200, 201, 202, 203, 204, 205, 206, 207, 271, 272, 273, 274,
     ],
     &[31, 32, 33, 34, 75, 76, 77, 78, 215, 216, 217, 218, 226, 227],
     &[4, 79, 80, 110, 111, 112, 113, 114, 116, 120, 121, 228, 229],
@@ -367,7 +367,11 @@ impl Editor {
         Ok(())
     }
 }
+thread_local! {
+    static SYNONYMS:std::cell::RefCell<std::collections::BTreeMap<String,Vec<String>>>=const{std::cell::RefCell::new(std::collections::BTreeMap::new())};
+}
 unsafe fn populate(h: HWND, c: &Config) {
+    SYNONYMS.replace(c.search.synonyms.clone());
     for (id, value) in [
         (10, c.hotkey.clone()),
         (11, c.rows.to_string()),
@@ -392,6 +396,10 @@ unsafe fn populate(h: HWND, c: &Config) {
         (191, c.hide_on_blur),
         (192, c.footer),
         (22, c.pinyin),
+        (271, c.search.retroflex),
+        (272, c.search.nasal),
+        (273, !c.search.disable_synonyms),
+        (274, c.search.explain),
         (24, c.files),
         (25, c.programs),
         (26, c.web),
@@ -824,6 +832,13 @@ unsafe fn read(h: HWND) -> Result<Config, String> {
         clip_limit: text(h, 209).parse().unwrap_or_default(),
         startup: checked(h, 21),
         pinyin: checked(h, 22),
+        search: crate::search::Options {
+            retroflex: checked(h, 271),
+            nasal: checked(h, 272),
+            disable_synonyms: !checked(h, 273),
+            explain: checked(h, 274),
+            synonyms: SYNONYMS.with_borrow(Clone::clone),
+        },
         files: checked(h, 24),
         programs: checked(h, 25),
         web: checked(h, 26),
@@ -1484,6 +1499,7 @@ pub unsafe fn show(owner: HWND) {
     }
     ShowWindow(owner, SW_HIDE);
     let (c, logging) = panel::config();
+    SYNONYMS.replace(c.search.synonyms.clone());
     let en = c.english;
     let inst = GetModuleHandleW(null());
     let class = if crate::ui::isolated_test() {
@@ -1810,13 +1826,46 @@ pub unsafe fn show(owner: HWND) {
         let i = i as i32;
         caption(200 + i, hint, 24 + i % 2 * 288, 148 + i / 2 * 78, 270);
     }
-    caption(206, &panel::source_status(en), 24, 352, 568);
+    for (id, x, y, title, on) in [
+        (
+            271,
+            24,
+            336,
+            label("模糊拼音 · 平翘舌", "Pinyin: z/zh, c/ch, s/sh"),
+            c.search.retroflex,
+        ),
+        (
+            272,
+            312,
+            336,
+            label("模糊拼音 · 前后鼻音", "Pinyin: n/ng"),
+            c.search.nasal,
+        ),
+        (
+            273,
+            24,
+            368,
+            label("程序同义词", "App synonyms"),
+            !c.search.disable_synonyms,
+        ),
+        (
+            274,
+            312,
+            368,
+            label("显示匹配原因", "Show match reasons"),
+            c.search.explain,
+        ),
+    ] {
+        add(id, "BUTTON", title, x, y, 266, 28, 3);
+        check(h, id, on);
+    }
+    caption(206, &panel::source_status(en), 24, 402, 568);
     add(
         207,
         "BUTTON",
         label("重建索引", "Rebuild index"),
         24,
-        388,
+        436,
         150,
         34,
         0,

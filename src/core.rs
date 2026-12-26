@@ -16,6 +16,8 @@ pub struct App {
 }
 #[derive(Debug)]
 pub struct Hit {
+    pub reason: &'static str,
+    pub personalized: bool,
     pub index: usize,
     pub score: i32,
     pub marks: Vec<usize>,

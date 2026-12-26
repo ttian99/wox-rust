@@ -1,4 +1,38 @@
 use crate::core::{App, Hit};
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize, Default)]
+#[serde(default)]
+pub struct Options {
+    pub retroflex: bool,
+    pub nasal: bool,
+    pub explain: bool,
+    pub disable_synonyms: bool,
+    pub synonyms: std::collections::BTreeMap<String, Vec<String>>,
+}
+#[cfg(feature = "pinyin")]
+fn variants(word: &str, opts: &Options) -> Vec<String> {
+    let mut out = Vec::new();
+    if opts.retroflex {
+        for (a, b) in [("zh", "z"), ("ch", "c"), ("sh", "s")] {
+            if let Some(t) = word.strip_prefix(a) {
+                out.push(format!("{b}{t}"));
+            } else if let Some(t) = word.strip_prefix(b) {
+                out.push(format!("{a}{t}"));
+            }
+        }
+    }
+    if opts.nasal {
+        let mut forms = out.clone();
+        forms.push(word.to_owned());
+        for form in forms {
+            if form.ends_with("ang") || form.ends_with("eng") || form.ends_with("ing") {
+                out.push(form[..form.len() - 1].into());
+            } else if form.ends_with("an") || form.ends_with("en") || form.ends_with("in") {
+                out.push(format!("{form}g"));
+            }
+        }
+    }
+    out
+}
 #[derive(Default)]
 pub struct Index {
     pub apps: Vec<App>,
@@ -13,7 +47,16 @@ pub fn identity(a: &App) -> String {
     } else {
         &a.id
     };
-    path.replace('/', "\\").to_lowercase()
+    let normalized = path.replace('/', "\\").to_lowercase();
+    if std::path::Path::new(&normalized).is_absolute() && !normalized.starts_with(r"\\") {
+        normalized
+            .split('\\')
+            .filter(|part| !part.is_empty() && *part != ".")
+            .collect::<Vec<_>>()
+            .join("\\")
+    } else {
+        normalized
+    }
 }
 // A missing byte rules out a match. Collisions only trigger a full check.
 fn mask(text: &str) -> u64 {
@@ -75,6 +118,8 @@ impl Key {
             - (self.text.chars().count().min(80) + (*positions.first()?).min(80)) as i32;
         if self.penalty == 0 && self.map.is_empty() {
             return Some(Hit {
+                reason: "名称/Name",
+                personalized: false,
                 index,
                 score,
                 marks: positions,
@@ -86,6 +131,16 @@ impl Key {
             .collect();
         marks.dedup();
         Some(Hit {
+            reason: match self.penalty {
+                40 => "拼音/Pinyin",
+                60 | 125 => "首字母/Initials",
+                80 => "别名/Alias",
+                90 => "混拼/Mixed",
+                145 => "模糊拼音/Fuzzy",
+                180 => "同义词/Synonym",
+                _ => "名称/Name",
+            },
+            personalized: false,
             score,
             marks,
             index,
@@ -122,6 +177,8 @@ fn combined(keys: &[Key], terms: &[&str], index: usize) -> Option<Hit> {
     marks.sort_unstable();
     marks.dedup();
     Some(Hit {
+        reason: "多词/Terms",
+        personalized: false,
         index,
         score: (total / terms.len() as i32).min(660) - 35 - penalty.min(135),
         marks,
@@ -146,6 +203,9 @@ fn typo(a: &[u8], b: &[u8]) -> bool {
 }
 impl Index {
     pub fn new(apps: Vec<App>, pinyin: bool) -> Self {
+        Self::configured(apps, pinyin, &Options::default())
+    }
+    pub fn configured(apps: Vec<App>, pinyin: bool, opts: &Options) -> Self {
         let keys: Vec<_> = apps
             .iter()
             .map(|a| {
@@ -228,17 +288,39 @@ impl Index {
                     let mut offsets = Vec::new();
                     let mut text = String::new();
                     let mut map = vec![];
+                    let mut alternatives = Vec::new();
                     let mut chars = a.name.chars().enumerate().peekable();
                     let mut prev = ' ';
                     while let Some((i, c)) = chars.next() {
                         let next = chars.peek().map(|x| x.1);
                         let s = match (prev, c, next) {
-                            ('音', '乐', _) => "yue".into(),
+                            ('快' | '娱', '乐', _) => "le".into(),
+                            ('声' | '器' | '音', '乐', _)
+                            | (_, '乐', Some('器' | '谱' | '队' | '曲')) => "yue".into(),
+                            (_, '重', Some('启' | '装' | '试' | '新' | '复' | '置' | '载')) => {
+                                "chong".into()
+                            }
+                            ('校' | '队' | '增' | '成', '长', _) => "zhang".into(),
+                            (_, '行', Some('业' | '列' | '情')) => "hang".into(),
+                            ('发' | '运' | '执', '行', _) => "xing".into(),
+                            ('会', '计', _) => "ji".into(),
+                            (_, '会', Some('计')) => "kuai".into(),
+                            (_, '调', Some('整' | '试' | '节' | '音')) => "tiao".into(),
+                            (_, '调', Some('用' | '查')) => "diao".into(),
+                            ('下', '载', _) => "zai".into(),
+                            (_, '长', Some('江' | '图' | '度' | '春')) => "chang".into(),
                             ('银', '行', _) => "hang".into(),
                             (_, '重', Some('庆')) => "chong".into(),
                             (_, '长', Some('沙' | '城' | '安')) => "chang".into(),
                             _ => crate::providers::plain(&c.to_string()).to_lowercase(),
                         };
+                        if !c.is_ascii() && s.is_ascii() && (opts.retroflex || opts.nasal) {
+                            for alt in variants(&s, opts) {
+                                if alternatives.len() < 8 {
+                                    alternatives.push((text.len(), s.len(), map.len(), i, alt));
+                                }
+                            }
+                        }
                         prev = c;
                         if let Some(ch) = s.chars().next() {
                             initials.push(ch);
@@ -248,6 +330,17 @@ impl Index {
                             text.push(ch);
                             map.push(i)
                         }
+                    }
+                    for (byte, len, pos, i, alt) in alternatives {
+                        let mut value = text.clone();
+                        value.replace_range(byte..byte + len, &alt);
+                        let mut offsets = map.clone();
+                        offsets.splice(pos..pos + len, std::iter::repeat_n(i, alt.len()));
+                        keys.push(Key {
+                            text: value,
+                            map: offsets,
+                            penalty: 145,
+                        });
                     }
                     keys.push(Key {
                         text,
@@ -259,6 +352,72 @@ impl Index {
                         map: offsets,
                         penalty: 60,
                     });
+                }
+                if !opts.disable_synonyms {
+                    let name = keys[0].text.clone();
+                    for (term, names) in [
+                        (
+                            "浏览器",
+                            &[
+                                "google chrome",
+                                "chrome",
+                                "microsoft edge",
+                                "firefox",
+                                "mozilla firefox",
+                                "edge",
+                                "brave",
+                                "vivaldi",
+                            ][..],
+                        ),
+                        ("谷歌", &["google chrome", "chrome"]),
+                        (
+                            "编辑器",
+                            &[
+                                "visual studio code",
+                                "notepad++",
+                                "notepad",
+                                "记事本",
+                                "sublime text",
+                            ],
+                        ),
+                        ("代码", &["visual studio code", "visual studio", "vscodium"]),
+                        (
+                            "截图",
+                            &[
+                                "snipping tool",
+                                "截图工具",
+                                "snipaste",
+                                "sharex",
+                                "greenshot",
+                            ],
+                        ),
+                        (
+                            "音乐",
+                            &["spotify", "apple music", "网易云音乐", "qq音乐", "酷狗音乐"],
+                        ),
+                        (
+                            "终端",
+                            &["windows terminal", "powershell", "terminal", "命令提示符"],
+                        ),
+                        ("聊天", &["微信", "wechat", "qq", "telegram"]),
+                    ] {
+                        if !opts.synonyms.contains_key(term) && names.contains(&name.as_str()) {
+                            keys.push(Key {
+                                text: term.into(),
+                                map: vec![],
+                                penalty: 180,
+                            });
+                        }
+                    }
+                    for (term, names) in &opts.synonyms {
+                        if names.iter().any(|n| n.eq_ignore_ascii_case(&a.name)) {
+                            keys.push(Key {
+                                text: term.to_lowercase(),
+                                map: vec![],
+                                penalty: 180,
+                            });
+                        }
+                    }
                 }
                 keys.shrink_to_fit();
                 keys
@@ -289,7 +448,10 @@ impl Index {
             return vec![];
         }
         let mut terms = Vec::new();
-        for word in query.split_whitespace() {
+        for word in query
+            .split(|c: char| c.is_whitespace() || matches!(c, '，' | '、'))
+            .filter(|w| !w.is_empty())
+        {
             let mut start = 0;
             let mut prev = ' ';
             for (i, c) in word.char_indices() {
@@ -301,8 +463,14 @@ impl Index {
             }
             terms.push(&word[start..]);
         }
-        let single = terms.len() == 1;
-        terms.dedup();
+        if terms.is_empty() {
+            return vec![];
+        }
+        let single = terms.len() == 1 && !query.contains(['，', '、']);
+        if !single {
+            let mut seen = std::collections::HashSet::new();
+            terms.retain(|term| seen.insert(*term));
+        }
         let required = terms.iter().fold(0, |m, t| m | mask(t));
         // Every supported match is a subsequence of one of the keys.
         // Reject impossible final tokens before allocating highlight positions.
@@ -353,18 +521,24 @@ impl Index {
         }
         // Typo matches are not monotonic, so never include them in the prefix cache.
         if (4..=32).contains(&query.len())
-            && query.bytes().all(|c| c.is_ascii_alphabetic())
+            && query.bytes().all(|c| c.is_ascii_alphabetic() || c == b'+')
             && !hits.iter().any(|h| h.score >= 500)
         {
             let existing: std::collections::HashSet<_> = hits.iter().map(|h| h.index).collect();
             for (index, keys) in self.keys.iter().enumerate() {
-                if keys[0]
-                    .text
-                    .split_ascii_whitespace()
-                    .any(|word| word.is_ascii() && typo(query.as_bytes(), word.as_bytes()))
+                if keys
+                    .iter()
+                    .filter(|k| matches!(k.penalty, 0 | 40))
+                    .any(|k| {
+                        k.text
+                            .split_ascii_whitespace()
+                            .any(|word| word.is_ascii() && typo(query.as_bytes(), word.as_bytes()))
+                    })
                     && !existing.contains(&index)
                 {
                     hits.push(Hit {
+                        reason: "纠错/Typo",
+                        personalized: false,
                         index,
                         score: 210,
                         marks: vec![],
@@ -386,6 +560,14 @@ mod tests {
             id: s.into(),
             alias: String::new(),
         }
+    }
+    #[test]
+    fn mixed_delimiters() {
+        let idx = Index::new(vec![app("Rust 项目 Manager")], true);
+        for q in ["项目、rust", "manager，项目 rust", "rust 项目 rust"] {
+            assert_eq!(idx.find(q).len(), 1);
+        }
+        assert!(idx.find("，、").is_empty());
     }
     #[test]
     #[cfg(feature = "pinyin")]
@@ -512,6 +694,48 @@ mod tests {
     }
     #[test]
     #[cfg(feature = "pinyin")]
+    fn p21_variants() {
+        let opts = Options {
+            retroflex: true,
+            nasal: true,
+            ..Default::default()
+        };
+        let idx = Index::configured(
+            vec![app("中心"), app("银行"), app("微信"), app("调试")],
+            true,
+            &opts,
+        );
+        for (q, n) in [
+            ("zongxin", 0),
+            ("zhonxin", 0),
+            ("yinhang", 1),
+            ("weixni", 2),
+            ("tiaoshi", 3),
+        ] {
+            let hits = idx.find(q);
+            assert_eq!(hits.first().map(|h| h.index), Some(n), "{q}");
+            assert!(hits[0].marks.iter().all(|&m| m < 2));
+        }
+        let mut options = Options::default();
+        options
+            .synonyms
+            .insert("浏览器".into(), vec!["Other".into()]);
+        let idx = Index::configured(vec![app("Other"), app("Chrome")], false, &options);
+        assert_eq!(idx.find("浏览器").len(), 1);
+        assert_eq!(idx.find("浏览器")[0].index, 0);
+        options.disable_synonyms = true;
+        assert!(
+            Index::configured(vec![app("Other")], false, &options)
+                .find("浏览器")
+                .is_empty()
+        );
+        assert_eq!(
+            identity(&app(r"C:\Dev\.\Tools\")),
+            identity(&app("c:/dev/tools"))
+        );
+    }
+    #[test]
+    #[cfg(feature = "pinyin")]
     fn quality_matrix() {
         let names = [
             "微信",
@@ -564,4 +788,60 @@ mod tests {
         times.sort();
         println!("matching p95 {:?}", times[94]);
     }
+}
+
+#[cfg(all(test, feature = "pinyin"))]
+#[test]
+fn search_quality_500() {
+    let mut cases = vec![];
+    let mut apps = vec![];
+    for line in include_str!("../tests/search-cases.txt").lines() {
+        let list: Vec<String> = if line.is_ascii() {
+            let name = line.to_lowercase();
+            let last = name.split_whitespace().last().unwrap();
+            let mut swapped = last.as_bytes().to_vec();
+            swapped.swap(1, 2);
+            vec![
+                name.clone(),
+                name[..4].into(),
+                name[1..].into(),
+                if name.contains(' ') {
+                    name.split_whitespace().rev().collect::<Vec<_>>().join(" ")
+                } else {
+                    name[..name.len() - 1].into()
+                },
+                String::from_utf8(swapped).unwrap(),
+            ]
+        } else {
+            line.split_whitespace().map(str::to_owned).collect()
+        };
+        let name = if line.is_ascii() { line } else { &list[0] };
+        assert_eq!(list.len(), 5);
+        apps.push(App {
+            name: name.into(),
+            id: name.into(),
+            source: crate::core::Source::Menu,
+            alias: String::new(),
+        });
+        cases.push(list);
+    }
+    let idx = Index::new(apps, true);
+    let (mut first, mut five, mut total) = (0, 0, 0);
+    for (goal, queries) in cases.iter().enumerate() {
+        for q in queries {
+            let hits = idx.find(q);
+            total += 1;
+            if hits.first().is_some_and(|h| h.index == goal) {
+                first += 1;
+            }
+            if hits.iter().take(5).any(|h| h.index == goal) {
+                five += 1;
+            } else {
+                println!("miss {q} {}", idx.apps[goal].name);
+            }
+        }
+    }
+    println!("Top1 {first}/{total}, Top5 {five}/{total}");
+    assert_eq!(total, 500);
+    assert!(first >= 450 && five >= 490);
 }

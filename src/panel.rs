@@ -293,6 +293,8 @@ fn compact_screen() {
     };
     p.hits = (0..8)
         .map(|index| Hit {
+            reason: "",
+            personalized: false,
             index,
             score: 0,
             marks: vec![],
@@ -388,6 +390,11 @@ pub unsafe fn changed(h: HWND) {
                 query = format!("cd {path}")
             }
         }
+        if p.overlay.is_none()
+            && let Some(folder) = crate::core::arguments(&query, ":folder")
+        {
+            query = format!(":file {} type:folder", folder.trim());
+        }
         p.query.update(&query, &[]);
         let navigating = crate::worker::navigation(&p.query.raw).is_some() && p.overlay.is_none();
         p.pending = navigating;
@@ -398,6 +405,7 @@ pub unsafe fn changed(h: HWND) {
                 && p.cfg.links
                 && crate::core::arguments(&p.query.raw, ":bm").is_some())
             || p.cfg.files
+                && crate::core::arguments(&p.query.raw, ":app").is_none()
                 && p.tools.is_empty()
                 && p.overlay.is_none()
                 && !p.query.raw.trim().is_empty();
@@ -498,7 +506,7 @@ pub unsafe fn ready(h: HWND) {
                     if p.error == "索引更新失败 · F5 重试" {
                         p.error.clear()
                     }
-                    p.idx = Index::new(items, p.pinyin);
+                    p.idx = Index::configured(items, p.pinyin, &p.cfg.search);
                     if p.overlay.is_none() {
                         p.search();
                     }
@@ -1207,7 +1215,23 @@ pub unsafe fn paint(h: HWND, dc: HDC) {
             );
             let path_size = scale(p.cfg.path_font);
             let old = SelectObject(dc, draw_font(path_size, false));
-            let subtitle = short_path(&app.id, |part| {
+            let label;
+            let detail = if p.cfg.search.explain && !hit.reason.is_empty() {
+                label = format!(
+                    "{}{} · {}",
+                    hit.reason,
+                    if hit.personalized {
+                        " + 历史/History"
+                    } else {
+                        ""
+                    },
+                    app.id
+                );
+                &label
+            } else {
+                &app.id
+            };
+            let subtitle = short_path(detail, |part| {
                 let wide: Vec<_> = part.encode_utf16().take(8192).collect();
                 let mut bounds = zeroed();
                 GetTextExtentPoint32W(dc, wide.as_ptr(), wide.len() as i32, &mut bounds) != 0
@@ -1416,6 +1440,8 @@ fn mouse_rows() {
     p.cfg.rows = 3;
     p.hits = (0..6)
         .map(|index| Hit {
+            reason: "",
+            personalized: false,
             index,
             score: 0,
             marks: vec![],
@@ -1635,7 +1661,7 @@ pub unsafe fn key(h: HWND, key: u16, alt: bool) -> bool {
                 } else {
                     let _ = std::fs::remove_file(file);
                 }
-                p.idx = Index::new(std::mem::take(&mut p.idx.apps), p.pinyin);
+                p.idx = Index::configured(std::mem::take(&mut p.idx.apps), p.pinyin, &p.cfg.search);
                 p.search();
             });
             refresh(h)
@@ -1727,6 +1753,8 @@ fn scroll() {
     let mut p = Panel {
         hits: (0..10)
             .map(|index| Hit {
+                reason: "",
+                personalized: false,
                 index,
                 score: 0,
                 marks: vec![],
@@ -1845,6 +1873,8 @@ impl Index {
         }
         (0..self.apps.len())
             .map(|index| Hit {
+                reason: "",
+                personalized: false,
                 index,
                 score: 0,
                 marks: vec![],
@@ -2518,15 +2548,16 @@ pub unsafe fn apply(h: HWND, c: crate::config::Config, logging: bool) {
         p.clips.trim(c.clip_limit);
         p.clips.expire(c.clip_minutes);
         crate::plugins::reload();
+        let reindex = p.cfg.search != c.search;
         p.cfg = c;
         p.save_clips();
         p.overlay = None;
         if logging == p.records.disabled {
             p.records.toggle()
         }
-        if p.pinyin != p.cfg.pinyin {
+        if reindex || p.pinyin != p.cfg.pinyin {
             p.pinyin = p.cfg.pinyin;
-            p.idx = Index::new(std::mem::take(&mut p.idx.apps), p.pinyin);
+            p.idx = Index::configured(std::mem::take(&mut p.idx.apps), p.pinyin, &p.cfg.search);
         }
     });
     crate::ui::sync_clip_timer(h);
@@ -2789,4 +2820,28 @@ fn delayed_directory_response() {
         assert!(p.expire_lookup(now));
         assert!(!p.query.current(seq) && !p.pending && p.everything.is_none());
     }
+}
+
+#[test]
+fn scope_and_aliases() {
+    let mut panel = Panel::default();
+    panel.cfg.aliases = "dev C:\\Dev\ndev2 C:\\Dev\ndev3 D:\\Dev\ndev4 > echo ignored".into();
+    panel.query.update("dev", &[]);
+    panel.search();
+    assert_eq!(panel.hits.len(), 2);
+    assert_eq!(panel.rows_data[0].id, "C:\\Dev");
+    panel.files.push("D:\\test".into());
+    panel.idx = Index::new(
+        vec![App {
+            name: "Google Chrome".into(),
+            id: "chrome".into(),
+            alias: String::new(),
+            source: Source::Menu,
+        }],
+        true,
+    );
+    panel.query.update(":app 浏览器", &[]);
+    panel.search();
+    assert_eq!(panel.hits.len(), 1);
+    assert_eq!(panel.hits[0].reason, "同义词/Synonym");
 }

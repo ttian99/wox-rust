@@ -23,6 +23,7 @@ pub struct Config {
     pub clip_exclude: String,
     pub rows: usize,
     pub pinyin: bool,
+    pub search: crate::search::Options,
     pub mode: u8,
     pub files: bool,
     pub programs: bool,
@@ -43,6 +44,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             version: 1,
+            search: Default::default(),
             hotkey: "Ctrl+Alt+Space".into(),
             theme: 0,
             colors: String::new(),
@@ -146,6 +148,16 @@ pub fn hotkey(key: &str) -> Option<(u32, u32)> {
 }
 impl Config {
     pub fn validate(&self) -> Result<(), String> {
+        if self.search.synonyms.len() > 64
+            || self.search.synonyms.iter().any(|(k, v)| {
+                k.trim().is_empty()
+                    || k.len() > 96
+                    || v.len() > 32
+                    || v.iter().any(|n| n.len() > 256)
+            })
+        {
+            return Err("同义词超出限制 / Invalid synonyms".into());
+        }
         crate::themes::parse(&self.colors)?;
         if !(0..=16).contains(&self.radius) {
             return Err("圆角范围 / Radius 0–16".into());

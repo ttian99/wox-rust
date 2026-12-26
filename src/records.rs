@@ -9,6 +9,7 @@ pub struct Records {
     pub launches: Vec<(String, String)>,
     choices: Vec<(String, String)>,
     pub recent: Vec<String>,
+    pub last_used: HashMap<String, u64>,
     pub counts: HashMap<String, i32>,
     pub favorites: std::collections::BTreeMap<String, String>,
     pub hidden: std::collections::BTreeMap<String, String>,
@@ -57,6 +58,7 @@ fn migrate(db: &Connection) -> Result<()> {
 CREATE TABLE IF NOT EXISTS launches(n INTEGER PRIMARY KEY,id TEXT UNIQUE,name TEXT);
 CREATE TABLE IF NOT EXISTS history(n INTEGER PRIMARY KEY,q TEXT UNIQUE);
 CREATE TABLE IF NOT EXISTS choices(q TEXT PRIMARY KEY,id TEXT);
+CREATE TABLE IF NOT EXISTS usage_days(id TEXT PRIMARY KEY,day INTEGER);
 CREATE TABLE IF NOT EXISTS counts(id TEXT PRIMARY KEY,n INTEGER);
 CREATE TABLE IF NOT EXISTS favorites(id TEXT PRIMARY KEY,name TEXT);
 CREATE TABLE IF NOT EXISTS hidden(id TEXT PRIMARY KEY,name TEXT);
@@ -90,6 +92,10 @@ fn apply(db: &mut Connection, c: Change) -> Result<()> {
                     [],
                 )?;
             }
+            t.execute(
+                "INSERT OR REPLACE INTO usage_days VALUES(?,?)",
+                params![id, today()],
+            )?;
             t.execute(
                 "INSERT INTO counts VALUES(?,1) ON CONFLICT(id) DO UPDATE SET n=min(2147483647,n+1)",
                 [id],
@@ -126,9 +132,28 @@ fn apply(db: &mut Connection, c: Change) -> Result<()> {
             )?;
         }
         Change::ClearHistory => t.execute_batch("DELETE FROM history;DELETE FROM launches;")?,
-        Change::ClearRanking => t.execute_batch("DELETE FROM choices;DELETE FROM counts;")?,
+        Change::ClearRanking => {
+            t.execute_batch("DELETE FROM choices;DELETE FROM counts;DELETE FROM usage_days;")?
+        }
     }
     t.commit()
+}
+pub fn today() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+        / 86400
+}
+pub fn decay(signal: i32, age: u64) -> i32 {
+    signal * 30 / (30 + age.min(3650) as i32)
+}
+#[test]
+fn age_weight() {
+    assert_eq!(decay(140, 0), 140);
+    assert_eq!(decay(140, 30), 70);
+    assert_eq!(decay(140, 90), 35);
+    assert_eq!(decay(140, u64::MAX), 1);
 }
 pub fn keyword(q: &str) -> String {
     q.split_whitespace()
@@ -158,6 +183,10 @@ impl Records {
         let choices = db
             .prepare("SELECT q,id FROM choices ORDER BY rowid DESC LIMIT 200")?
             .query_map([], |r| Ok((keyword(&r.get::<_, String>(0)?), r.get(1)?)))?
+            .collect::<Result<_>>()?;
+        let last_used = db
+            .prepare("SELECT id,day FROM usage_days WHERE day>=0")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<Result<_>>()?;
         let counts = db
             .prepare("SELECT id,n FROM counts")?
@@ -194,6 +223,7 @@ impl Records {
             recent,
             choices,
             counts,
+            last_used,
             favorites,
             hidden,
             pins,
@@ -228,6 +258,7 @@ impl Records {
             self.choices.insert(0, (normalized, id.into()));
             self.choices.truncate(200);
         }
+        self.last_used.insert(id.into(), today());
         let count = self.counts.entry(id.into()).or_default();
         *count = count.saturating_add(1);
         self.send(Change::Use(q, id.into(), name.into()))
@@ -259,6 +290,7 @@ impl Records {
     pub fn clear_ranking(&mut self) {
         self.choices.clear();
         self.counts.clear();
+        self.last_used.clear();
         self.send(Change::ClearRanking)
     }
     pub fn favorite(&mut self, id: String, name: String) {
@@ -328,6 +360,7 @@ fn restart() {
         r.record("ok", "second");
         assert_eq!(r.preferred(" ok ").unwrap(), "second");
         assert_eq!(r.counts["id"], 1);
+        assert!(r.last_used.contains_key("id"));
         assert_eq!(r.pins["ok"], "id");
         r.hide("APP", Some("Test".into()));
         r.record("Test  QUERY", "test");

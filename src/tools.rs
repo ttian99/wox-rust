@@ -376,6 +376,8 @@ pub fn route(raw: &str, cfg: &crate::config::Config) -> Vec<Row> {
                 "Files",
                 &[
                     (":file ", "文件过滤 / File filters"),
+                    (":app ", "只查程序 / Apps only"),
+                    (":folder ", "只查目录 / Folders only"),
                     (":es ", "Everything 原生语法 / Native query"),
                     (":dir ", "常用目录 / Folder aliases"),
                     ("cd ", "目录导航 / Folders"),
@@ -876,7 +878,15 @@ fn productivity_routes() {
 #[test]
 fn command_groups() {
     let cfg = crate::config::Config::default();
-    assert_eq!(route(":", &cfg).len(), 23);
+    let commands = route(":", &cfg);
+    assert_eq!(commands.len(), 25);
+    for scope in [":app ", ":folder "] {
+        assert!(
+            commands
+                .iter()
+                .any(|r| matches!(&r.2,Action::Restore(q) if q==scope))
+        );
+    }
     assert_eq!(route(": math", &cfg).len(), 3);
     assert!(matches!(&route(": 文件 过滤",&cfg)[0].2,Action::Restore(q) if q==":file "));
     assert!(matches!(&route(": nonsense", &cfg)[0].2, Action::Ignore));

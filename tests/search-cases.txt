@@ -1,0 +1,100 @@
+Google Chrome
+Mozilla Firefox
+Microsoft Edge
+Visual Studio Code
+Windows Terminal
+Adobe Photoshop
+Adobe Illustrator
+Microsoft Excel
+Microsoft PowerPoint
+Microsoft Outlook
+Microsoft Word
+Microsoft Teams
+OneDrive
+OneNote
+Notepad++
+Sublime Text
+JetBrains Rider
+IntelliJ IDEA
+PyCharm
+WebStorm
+Android Studio
+Docker Desktop
+GitHub Desktop
+Git Bash
+SourceTree
+Postman
+Insomnia
+DBeaver
+Redis Insight
+MongoDB Compass
+Blender
+Inkscape
+Audacity
+DaVinci Resolve
+VLC Media Player
+Spotify
+Obsidian
+Notion
+Telegram
+Discord
+Slack
+Zoom Workplace
+Steam
+Epic Games Launcher
+Snipaste
+ShareX
+Everything
+PowerToys
+PowerShell
+KeePass
+微信 weixin wx 微xin weixni
+企业微信 qiyeweixin qywx 企业wx qiye微信
+腾讯会议 tengxunhuiyi txhy 腾讯huiyi huiyi腾讯
+腾讯文档 tengxunwendang txwd 腾讯wd 文档腾
+网易云音乐 wangyiyunyinyue wyyy 网易yun yy网易
+酷狗音乐 kugouyinyue kgyy 酷狗yy kugou音乐
+百度网盘 baiduwangpan bdwp 百度wp baidu网盘
+有道词典 youdaocidian ydcd 有道cd youdao词典
+钉钉 dingding dd 钉ding ding钉
+飞书 feishu fs 飞shu fei书
+支付宝 zhifubao zfb 支付bao zhi付宝
+中国银行 zhongguoyinhang zgyh 中国yh yh中国
+招商银行 zhaoshangyinhang zsyh 招商yh 招商hang
+重庆银行 chongqingyinhang cqyh 重庆yh cq银行
+行业查询 hangyechaxun hycx 行业cx hangye查询
+行情助手 hangqingzhushou hqzs 行情zs hangqing助手
+截图工具 jietugongju jtgj 截图gj jietu工具
+任务管理器 renwuguanliqi rwglq 任务glq renwu管理
+设备管理器 shebeiguanliqi sbglq 设备glq shebei管理
+文件资源管理器 wenjianziyuanguanliqi wjzyglq 文件zy wj资源
+记事本 jishiben jsb 记事ben ji事本
+计算器 jisuanqi jsq 计算qi ji算器
+控制面板 kongzhimianban kzmb 控制mb kongzhi面板
+注册表编辑器 zhucebiao bianji注册表 zcb bjq注册表
+磁盘清理 cipanqingli cpql 磁盘ql cipan清理
+系统配置 xitongpeizhi xtpz 系统pz xitong配置
+系统信息 xitongxinxi xtxx 系统xx xitong信息
+远程桌面连接 yuanchengzhuomianlianjie yczmlj 远程zm yuancheng桌面
+屏幕键盘 pingmujianpan pmjp 屏幕jp pingmu键盘
+录音机 luyinji lyj 录音ji lu音机
+画图 huatu ht 画tu hua图
+相机 xiangji xj 相ji xiang机
+时钟 shizhong sz 时zhong shi钟
+日历 rili rl 日li ri历
+邮件 youjian yj 邮jian you件
+便笺 bianjian bj 便jian bian笺
+天气 tianqi tq 天qi tian气
+地图 ditu dt 地tu di图
+照片 zhaopian zp 照pian zhao片
+安全中心 anquanzhongxin aqzx 安全zx anquan中心
+网络设置 wangluoshezhi wlsz 网络sz wangluo设置
+程序调试 chengxutiaoshi cxts 程序ts chengxu调试
+会计助手 kuaijizhushou kjzs 会计zs kuaiji助手
+重新启动 chongxinqidong cxqd 重新qd chongxin启动
+乐器调音 yueqitiaoyin yqty 乐器ty yueqi调音
+成长记录 chengzhangjilu czjl 成长jl chengzhang记录
+长沙地铁 changshaditie csdt 长沙dt changsha地铁
+长江证券 changjiangzhengquan cjzq 长江zq changjiang证券
+音乐播放器 yinyuebofangqi yybfq 音乐bfq yinyue播放
+下载管理 xiazaiguanli xzgl 下载gl xiazai管理
