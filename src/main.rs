@@ -14,6 +14,13 @@ mod themes;
 mod ui;
 mod units;
 mod update;
+fn safe_mode() -> bool {
+    std::env::args_os().any(|a| a == "--safe-mode")
+}
+fn plugins_disabled() -> bool {
+    static DISABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *DISABLED.get_or_init(|| safe_mode() || std::env::args_os().any(|a| a == "--disable-plugins"))
+}
 fn main() {
     let option = std::env::args().nth(1);
     let code = match option.as_deref() {
@@ -35,7 +42,11 @@ fn main() {
         }
         #[cfg(feature = "everything")]
         Some("--everything") => platform::windows::probe().err().unwrap_or(0),
-        Some("--smoke" | "--verify-window") | None => return ui::run(),
+        Some(
+            "--smoke" | "--verify-window" | "--safe-mode" | "--disable-plugins" | "--reset-theme",
+        )
+        | None => return ui::run(),
+        Some("--diagnostics") => i32::from(recovery::diagnostics(&worker::home()).is_err()),
         _ => 1,
     };
     std::process::exit(code)

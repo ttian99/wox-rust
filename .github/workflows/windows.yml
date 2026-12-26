@@ -39,6 +39,7 @@ jobs:
       - run: cargo test --offline --locked -- --test-threads=1
       - run: cargo build --offline --locked --example echo
       - run: cargo test --locked --offline example_roundtrip -- --ignored
+      - run: pwsh -NoProfile -File scripts/test-release-inventory.ps1
       - run: pwsh -NoProfile -File scripts/test-update.ps1
       - run: pwsh -NoProfile -File scripts/release.ps1
       - name: Exercise portable upgrade and rollback
@@ -48,6 +49,11 @@ jobs:
           ./scripts/test-portable-update.ps1 -Base $base
           ./scripts/verify-installer.ps1 -Directory $base
           git rev-parse HEAD | Set-Content target/package/commit.txt -Encoding ascii
+      - name: Test MSI lifecycle on a disposable Windows runner
+        if: github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
+        env:
+          WOX_CI_HOST: ${{ runner.environment }}
+        run: pwsh -NoProfile -File scripts/test-msi-lifecycle.ps1
       - uses: actions/upload-artifact@v6
         with:
           name: windows-x64

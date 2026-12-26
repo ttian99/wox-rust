@@ -1469,6 +1469,15 @@ pub unsafe fn dialog(msg: &MSG) -> bool {
     handled
 }
 pub unsafe fn show(owner: HWND) {
+    if crate::safe_mode() {
+        MessageBoxW(
+            owner,
+            w!("安全模式下设置只读，请正常重启后修改。 / Restart normally to edit settings."),
+            w!("Wox Rust"),
+            MB_OK,
+        );
+        return;
+    }
     if !WINDOW.get().is_null() {
         SetForegroundWindow(WINDOW.get());
         return;

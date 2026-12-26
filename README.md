@@ -9,7 +9,7 @@ Windows x64 上的轻量启动器，使用 Rust 和原生 Win32 界面实现。�
   <img src="docs/images/commands-light.png" alt="Wox Rust 快捷入口，显示目录导航、收藏、常用程序和剪贴板等命令" width="800">
 </picture>
 
-[使用指南](docs/guide.md) · [插件开发](docs/plugins.md) · [构建与发布](docs/release.md) · [开发计划与实测](docs/p10-p19.md)
+[使用指南](docs/guide.md) · [插件开发](docs/plugins.md) · [构建与发布](docs/release.md) · [第三轮开发计划](docs/p20-p29.md) · [第二轮计划与实测](docs/p10-p19.md)
 
 ## 下载与升级
 

@@ -21,8 +21,10 @@ fn log(dir: &Path, event: &str, line: u32) {
             .as_secs();
         let _ = writeln!(
             out,
-            "{now} {} {event} line={line}",
-            env!("CARGO_PKG_VERSION")
+            "{now} {} {event} line={line} pid={} arch={}",
+            env!("CARGO_PKG_VERSION"),
+            std::process::id(),
+            std::env::consts::ARCH
         );
     }
 }
@@ -123,4 +125,34 @@ fn panic_privacy() {
     fs::remove_file(file).unwrap();
     fs::remove_dir(dir).unwrap();
     fs::remove_dir(root).unwrap();
+}
+
+pub fn diagnostics(dir: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(dir)?;
+    let cfg = crate::config::Config::load(dir);
+    let summary = format!(
+        "Wox Rust {} {}\nactive_marker={}\nsettings={} backup={} crash_log={}\nplugins_configured={}\n",
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::ARCH,
+        dir.join("session.active").exists(),
+        dir.join("settings.json").is_file(),
+        dir.join("settings.bak").is_file(),
+        dir.join("crash.log").is_file(),
+        !cfg.plugins.trim().is_empty()
+    );
+    fs::write(dir.join("diagnostics.txt"), summary)
+}
+
+#[test]
+fn diagnostic_privacy() {
+    let dir = std::env::temp_dir().join(format!("wox-diag-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("settings.json"), r#"{"aliases":"secret-value"}"#).unwrap();
+    diagnostics(&dir).unwrap();
+    let report = fs::read_to_string(dir.join("diagnostics.txt")).unwrap();
+    assert!(report.contains(env!("CARGO_PKG_VERSION")) && !report.contains("secret-value"));
+    for name in ["settings.json", "diagnostics.txt"] {
+        fs::remove_file(dir.join(name)).unwrap();
+    }
+    fs::remove_dir(dir).unwrap();
 }

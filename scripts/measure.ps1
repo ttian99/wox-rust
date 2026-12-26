@@ -21,7 +21,7 @@ if($BuiltTest){
 }
 if($LASTEXITCODE){throw 'benchmark failed'}
 $data=Import-Csv $env:WOX_MEASURE | Select-Object -Skip 1
-$limits=@{wake_us=30000;app_us=20000;file_us=80000;private_bytes=20000000}
+$limits=@{wake_us=20000;app_us=15000;file_us=80000;private_bytes=20000000}
 $failures=@()
 foreach($key in 'wake_us' ,'app_us','file_us','show_us','focus_us','paint_us','handles','gdi','user','private_bytes'){
  $values=@($data|Where-Object {$_.$key}|ForEach-Object {[int]$_.$key})

@@ -121,3 +121,9 @@ pwsh -NoProfile -File scripts/verify-release.ps1
 跨版本脚本将附件传输替换为本地读取，模拟旧进程已退出，用真实公钥验签两种包，只替换隔离目录中的 ZIP 版。重启使用窗口冒烟参数。此测试不覆盖线上附件、用户确认操作和真实 MSI 安装事务。发布前另在隔离 Windows 测试旧版安装、写入设置、升级、降级拦截、卸载及用户数据保留。
 
 参见[签名密钥备份与恢复](signing.md)。
+
+## 草稿恢复与隔离测试
+
+上传中断后先保持原标签、提交和已签名制品。运行 `pwsh -NoProfile -File scripts/verify-release-assets.ps1 -ReleaseId <编号> -ResumeDraft`，使用环境变量 GH_TOKEN，仅补传草稿中缺失的附件。若存在额外、重复、上传不完整或摘要冲突的附件，先人工核查，脚本不会删除、覆盖或发布。完成后按原流程再次只读核验。
+
+手动工作流和标签构建会在托管 Windows 上运行 test-msi-lifecycle.ps1，使用固定摘要的 1.5.0 作为旧版，验收安装、升级、降级拦截和卸载后的配置保留。升级基线时同步维护版本和摘要。本地只传 -MetadataOnly。

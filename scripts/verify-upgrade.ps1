@@ -1,5 +1,5 @@
 # Read-only checks. Does not register or uninstall an MSI.
-param([string]$Previous='1.5.0',[string]$Current='1.5.1')
+param([string]$Previous='1.5.0',[string]$Current='1.5.1',[string]$PreviousDirectory="$PSScriptRoot/../target/package")
 $ErrorActionPreference='Stop'
 $installer=New-Object -ComObject WindowsInstaller.Installer
 function Read-Column($Database,$Query) {
@@ -12,7 +12,8 @@ function Read-Column($Database,$Query) {
     } finally { [void]$view.Close() }
 }
 function Read-Package($Version) {
-    $path=(Resolve-Path "$PSScriptRoot/../target/package/WoxRust-$Version-windows-x64.msi").Path
+    $dir=if($Version -eq $Previous){$PreviousDirectory}else{"$PSScriptRoot/../target/package"}
+    $path=(Resolve-Path "$dir/WoxRust-$Version-windows-x64.msi").Path
     if((Get-FileHash $path).Hash -ne ((Get-Content "$path.sha256") -split ' ')[0]){throw "Hash mismatch $Version"}
     $db=$installer.OpenDatabase($path,0)
     $result=@{Database=$db}

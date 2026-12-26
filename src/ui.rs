@@ -310,6 +310,7 @@ unsafe fn focus_input(h: HWND, edit: HWND) {
     }
 }
 unsafe fn show(h: HWND) {
+    crate::panel::refresh_if_stale();
     let previous = GetForegroundWindow();
     if previous != h {
         let mut pid = 0;
@@ -542,6 +543,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
         }
         WM_SHOWWINDOW if a == 0 => {
             KillTimer(h, 89);
+            IME.set(false);
             crate::panel::cancel(h)
         }
         WM_CLIPBOARDUPDATE => crate::panel::clip_update(h),
@@ -667,6 +669,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
             // Resolve after activation settles, never steal focus from another app.
             // The shell can briefly report no foreground HWND during activation.
             // Wait for a real target before hiding, without taking focus back.
+            BLUR_GRACE.set(3);
             let transient = IME.get() || (b == 0 && GetForegroundWindow().is_null());
             if !transient || SetTimer(h, 89, 100, None) == 0 {
                 ShowWindow(h, SW_HIDE);
@@ -679,6 +682,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
         }
         WM_TIMER if a == 89 => {
             let foreground = GetForegroundWindow();
+            if foreground.is_null() && BLUR_GRACE.get() > 0 {
+                BLUR_GRACE.set(BLUR_GRACE.get() - 1);
+                return 0;
+            }
             if IME.get()
                 && foreground != h
                 && !foreground.is_null()
@@ -831,6 +838,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
     }
     0
 }
+thread_local! {static BLUR_GRACE: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };}
 thread_local! {static IME: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };}
 unsafe fn input_menu(edit: HWND, pt: POINT) {
     use windows_sys::Win32::{
@@ -991,7 +999,21 @@ pub fn run() {
         };
         let mutex = windows_sys::Win32::System::Threading::CreateMutexW(null(), 0, name);
         if mutex.is_null() || GetLastError() == ERROR_ALREADY_EXISTS {
+            if !mutex.is_null() {
+                CloseHandle(mutex);
+            }
+            if _ole.is_ok() {
+                windows::Win32::System::Ole::OleUninitialize();
+            }
             std::process::exit(3)
+        }
+        if std::env::args_os().any(|a| a == "--reset-theme") {
+            let result = crate::config::Config::reset_theme(&crate::worker::home());
+            CloseHandle(mutex);
+            if _ole.is_ok() {
+                windows::Win32::System::Ole::OleUninitialize();
+            }
+            std::process::exit(i32::from(result.is_err()))
         }
         let session = crate::recovery::Session::start();
         DRAG_POSITION.set(load_position(&crate::worker::home()));
@@ -1027,7 +1049,11 @@ pub fn run() {
             assert_ne!(IsWindowVisible(h), 0);
             SendMessageW(h, WM_ACTIVATE, 0, 0);
             assert_ne!(IsWindowVisible(h), 0);
+            SendMessageW(h, WM_ACTIVATE, WA_ACTIVE as usize, 0);
             SendMessageW(edit, WM_IME_ENDCOMPOSITION, 0, 0);
+            assert!(!IME.get());
+            SetWindowTextW(edit, w!("中文："));
+            assert_eq!(GetWindowTextLengthW(edit), 3);
             SendMessageW(h, WM_ACTIVATE, 0, 0);
             assert_eq!(IsWindowVisible(h), 0);
             DestroyWindow(h);

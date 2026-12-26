@@ -228,6 +228,7 @@ pub struct Worker {
     pub files: mpsc::Sender<(u64, String)>,
     pub rx: Receiver<Event>,
     refresh: SyncSender<()>,
+    last_scan: std::sync::Arc<std::sync::Mutex<Option<std::time::Instant>>>,
     icons: SyncSender<(String, IconSize)>,
     caches: HashMap<IconSize, IconCache>,
 }
@@ -257,7 +258,7 @@ struct IconCache {
 pub type PluginJob = (u64, String, String, u64, String);
 impl Worker {
     pub fn start(wake: impl Fn() + Send + Clone + 'static) -> Self {
-        Self::start_in(wake, home(), std::time::Duration::from_secs(180))
+        Self::start_in(wake, home(), std::time::Duration::from_secs(600))
     }
     fn start_in(
         wake: impl Fn() + Send + Clone + 'static,
@@ -311,6 +312,8 @@ impl Worker {
             }
         });
         let (refresh, requests) = mpsc::sync_channel(1);
+        let last_scan = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let finished = last_scan.clone();
         let (icons, jobs) = mpsc::sync_channel::<(String, IconSize)>(12);
         let (files, queries) = mpsc::channel::<(u64, String)>();
         let reply = tx.clone();
@@ -378,9 +381,8 @@ impl Worker {
         let send = tx.clone();
         let notify = wake.clone();
         std::thread::spawn(move || {
-            unsafe {
-                CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as _);
-            }
+            let initialized =
+                unsafe { CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as _) >= 0 };
             for (id, size) in jobs {
                 let icon = guarded(|| load_icon(&id, size)).unwrap_or(Icon(0));
                 if send
@@ -391,7 +393,9 @@ impl Worker {
                 }
                 notify()
             }
-            unsafe { CoUninitialize() }
+            if initialized {
+                unsafe { CoUninitialize() }
+            }
         });
         std::thread::spawn(move || {
             let _ = fs::create_dir_all(&dir);
@@ -412,6 +416,7 @@ impl Worker {
             }
             let mut manual = true;
             loop {
+                *finished.lock().unwrap() = None;
                 let current = rules();
                 let items = guarded(|| crate::catalog::scan_with(&current))
                     .and_then(Result::ok)
@@ -442,6 +447,7 @@ impl Worker {
                     }
                     wake();
                 }
+                *finished.lock().unwrap() = Some(std::time::Instant::now());
                 let Some(trigger) = next_scan(&requests, interval) else {
                     break;
                 };
@@ -453,8 +459,18 @@ impl Worker {
             files,
             rx,
             refresh,
+            last_scan,
             icons,
             caches: HashMap::new(),
+        }
+    }
+    pub fn refresh_if_stale(&self) {
+        // Never block the foreground thread on the indexer.
+        if let Ok(mut last) = self.last_scan.try_lock()
+            && last.is_some_and(|t| t.elapsed() >= std::time::Duration::from_secs(180))
+        {
+            *last = None;
+            self.rebuild();
         }
     }
     pub fn rebuild(&self) {
@@ -548,4 +564,26 @@ fn automatic_changes() {
         fs::remove_file(dir.join(name)).unwrap();
     }
     fs::remove_dir(dir).unwrap();
+}
+
+#[test]
+fn stale_activation_coalesces() {
+    let (refresh, requests) = mpsc::sync_channel(1);
+    let worker = Worker {
+        plugins: mpsc::sync_channel(0).0,
+        files: mpsc::channel().0,
+        rx: mpsc::channel().1,
+        refresh,
+        last_scan: std::sync::Arc::new(std::sync::Mutex::new(Some(std::time::Instant::now()))),
+        icons: mpsc::sync_channel(1).0,
+        caches: HashMap::new(),
+    };
+    worker.refresh_if_stale();
+    assert!(requests.try_recv().is_err());
+    *worker.last_scan.lock().unwrap() =
+        Some(std::time::Instant::now() - std::time::Duration::from_secs(181));
+    worker.refresh_if_stale();
+    assert!(requests.try_recv().is_ok());
+    worker.refresh_if_stale();
+    assert!(requests.try_recv().is_err());
 }

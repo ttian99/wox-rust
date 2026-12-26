@@ -214,3 +214,16 @@
 4. ZIP 替换出错、新进程无法启动或在 3 秒内以非零状态退出时会尝试还原旧文件。断电或更新器被强制终止时可能没有 failed.txt，请核对对应任务的备份并手动恢复。备份保存在 %LOCALAPPDATA%\\WoxRust\\updates 下对应任务的 backup 目录。若恢复失败，退出程序，检查 failed.txt 所在目录，从 backup 还原到原安装位置或重新解压可信旧包。确认新版工作正常后可移除已完成任务的暂存目录。MSI 由 Windows Installer 处理回滚。
 
 更新校验使用程序内置的发布公钥。独立签名只覆盖指定文件名和包摘要，不是 Windows Authenticode 签名，也不为外部插件背书。
+
+## 启动故障排查（P20 开发版）
+
+程序无响应或启动异常时，先退出托盘中的旧实例，在程序目录运行以下命令。普通用户可通过 PowerShell 的 `Start-Process -Wait -PassThru` 查看退出码。
+
+| 参数 | 行为 |
+|---|---|
+| `.\wox-rust.exe --safe-mode` | 本次启动使用默认界面配置，禁用插件、剪贴板监听、启动更新检查与设置编辑。仍使用原数据目录，不隔离搜索历史。 |
+| `.\wox-rust.exe --disable-plugins` | 使用现有外观和快捷键，本次不提供插件搜索及执行。 |
+| `.\wox-rust.exe --diagnostics` | 在 `%LOCALAPPDATA%\WoxRust` 生成 diagnostics.txt，写完退出。会话标记存在也可能表示程序仍在运行。 |
+| `.\wox-rust.exe --reset-theme` | 将主题、配色、圆角、宽度、字号与不透明度恢复默认，保留其他设置，保存并退出。原有效配置会轮换到 settings.bak。 |
+
+退出码 3 表示无法获取实例锁，重置失败返回 1。配置缺失或无效时重置不会覆盖文件。若主配置损坏而从备份恢复，请核对插件、剪贴板与启动检查设置后再手动开启。crash.log 记录异常退出或 Rust panic 的位置及版本，不记录搜索词。日志仅保存在本机。

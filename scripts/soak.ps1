@@ -38,15 +38,16 @@ try {
             $p.Refresh()
             if($p.HasExited){throw 'Unexpected exit'}
             $modules=@($p.Modules | Where-Object {$_.FileName -notlike "$env:SystemRoot\*"} | ForEach-Object {$_.ModuleName})
-            if($phase -eq 'before'){$base=$modules}
-            $row=[pscustomobject]@{Phase=$phase;Private=$p.PrivateMemorySize64;Handles=$p.HandleCount;Added=(@($modules|Where-Object {$_ -notin $base}) -join ',')}
+            if($phase -eq 'before'){$base=$modules;$lastPrivate=$p.PrivateMemorySize64}
+            $row=[pscustomobject]@{Phase=$phase;Private=$p.PrivateMemorySize64;Delta=$p.PrivateMemorySize64-$lastPrivate;Threads=$p.Threads.Count;Handles=$p.HandleCount;GDI=[WoxCheck.Soak]::GetGuiResources($p.Handle,0);USER=[WoxCheck.Soak]::GetGuiResources($p.Handle,1);Added=(@($modules|Where-Object {$_ -notin $base}) -join ',')}
+            $lastPrivate=$row.Private
             $row | Export-Csv $out -Append
             $row | Format-List
         }
         return
     }
     $timer=[Diagnostics.Stopwatch]::StartNew()
-    $interval=if($Seconds -lt 600){1}else{60}
+    $interval=if($Seconds -lt 1800){1}else{60}
     $startCpu=$p.TotalProcessorTime.TotalSeconds
     $lastSample=0.0
     $maxGap=0.0
@@ -59,6 +60,7 @@ try {
         [pscustomobject]@{
             Seconds=[Math]::Round($elapsed,3)
             Private=$p.PrivateMemorySize64
+            Threads=$p.Threads.Count
             Handles=$p.HandleCount
             GDI=[WoxCheck.Soak]::GetGuiResources($p.Handle,0)
             USER=[WoxCheck.Soak]::GetGuiResources($p.Handle,1)
@@ -73,10 +75,10 @@ try {
     $private=@($data | ForEach-Object {[long]$_.Private} | Sort-Object)
     $median=($private[[int][math]::Floor(($private.Count-1)/2)]+$private[[int][math]::Floor($private.Count/2)])/2
     "CPU seconds=$cpuSeconds one-core percent=$([math]::Round($cpuPercent,4)) private median=$median max gap=$([math]::Round($maxGap,2))s"
-    if($EnforceIdle -and ($Seconds -lt 180 -or $cpuPercent -gt 0.5 -or $median -gt 20000000)){throw 'Idle test needs >=180 s, <=0.5% of one core and <=20 MB median private bytes'}
+    if($EnforceIdle -and ($Seconds -lt 180 -or $cpuPercent -gt 0.1 -or $median -gt 20000000)){throw 'Idle test needs >=180 s, <=0.1% of one core and <=20 MB median private bytes'}
     if($maxGap -gt 2*$interval+2 -or $data.Count -lt 0.95*$Seconds/$interval){throw 'Sampling gaps, repeat with sleep disabled'}
     if($Seconds -ge 180){
-        foreach($key in 'Private','Handles','GDI','USER'){
+        foreach($key in 'Private','Handles','GDI','USER','Threads'){
             $growth=($data[-10..-1]|Measure-Object $key -Average).Average - ($data[5..14]|Measure-Object $key -Average).Average
             "$key growth=$growth"
             $limit=if($key -eq 'Private'){4MB}else{16}

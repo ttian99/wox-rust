@@ -43,6 +43,9 @@ pub fn parse(raw: &str) -> Result<BTreeMap<String, (bool, &str)>, String> {
     Ok(list)
 }
 pub fn rows(raw: &str, term: &str) -> Vec<Row> {
+    if crate::plugins_disabled() {
+        return Vec::new();
+    }
     let (name, input) = term
         .trim()
         .split_once(char::is_whitespace)
@@ -199,7 +202,7 @@ pub fn invoke(
     epoch: u64,
 ) -> Result<Vec<Row>, &'static str> {
     let cancelled = "插件已停止 / Stopped";
-    if epoch != generation() {
+    if crate::plugins_disabled() || epoch != generation() {
         return Err(cancelled);
     }
     let start = Instant::now();

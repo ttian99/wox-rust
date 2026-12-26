@@ -22,6 +22,12 @@ $previousHome=$env:LOCALAPPDATA
 try {
 $env:LOCALAPPDATA=$testHome
 $exe=(Resolve-Path "$Directory/wox-rust.exe").Path
+if($NoSdk){
+    # Never rely on the caller to remove a DLL from an existing build.
+    $copy=New-Item -ItemType Directory "$testHome/no-sdk"
+    Copy-Item -LiteralPath $exe -Destination $copy.FullName
+    $exe=Join-Path $copy.FullName 'wox-rust.exe'
+}
 $profileDir=New-Item -ItemType Directory "$testHome/WoxRust"
 '{"version":1,"hotkey":"Ctrl+Alt+Shift+J"}' | Set-Content "$profileDir/settings.json"
 if(![M0Window]::RegisterHotKey(0,42,7,74)){throw 'Shortcut unavailable'}
@@ -131,9 +137,12 @@ try{
  $rows=[M0Window]::GetDlgItem($prefs,11)
  [void][M0Window]::SendMessage($rows,12,0,'5')
  [void][M0Window]::PostMessageW($prefs,273,1,0)
- Start-Sleep -Milliseconds 650
  $file=Join-Path $testHome 'WoxRust/settings.json'
- if((Get-Content $file -Raw | ConvertFrom-Json).rows -ne 5){throw 'Save failed'}
+ $deadline=[Diagnostics.Stopwatch]::StartNew()
+ while((Get-Content $file -Raw | ConvertFrom-Json).rows -ne 5){
+    if($deadline.ElapsedMilliseconds -gt 5000){throw 'Save failed'}
+    Start-Sleep -Milliseconds 100
+ }
  'Preferences save OK'
  if(![M0Window]::IsWindowVisible($h)){[void][M0Window]::PostMessageW($h,0x312,1,0)}
  Start-Sleep -Milliseconds 300

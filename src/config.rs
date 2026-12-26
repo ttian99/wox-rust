@@ -218,6 +218,18 @@ impl Config {
         c.validate().ok()?;
         Some(c)
     }
+    pub fn reset_theme(dir: &Path) -> Result<(), String> {
+        let mut c = Self::read(&dir.join("settings.json")).ok_or("Invalid or missing settings")?;
+        let defaults = Self::default();
+        c.theme = defaults.theme;
+        c.colors = defaults.colors;
+        c.radius = defaults.radius;
+        c.width = defaults.width;
+        c.font = defaults.font;
+        c.path_font = defaults.path_font;
+        c.opacity = defaults.opacity;
+        c.save(dir)
+    }
     pub fn load(dir: &Path) -> Self {
         Self::read(&dir.join("settings.json"))
             .or_else(|| {
@@ -226,6 +238,20 @@ impl Config {
                     backup.clips = false;
                     backup.clip_store = false;
                     backup.clip_key = false;
+                    backup.check_updates = false;
+                    backup.plugins = backup
+                        .plugins
+                        .lines()
+                        .map(|line| {
+                            let line = line.trim();
+                            if let Some(rest) = line.strip_prefix('+') {
+                                format!("-{rest}")
+                            } else {
+                                line.to_owned()
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n");
                     backup
                 })
             })
@@ -259,6 +285,9 @@ impl Config {
         Ok(path)
     }
     pub fn save(&self, dir: &Path) -> Result<(), String> {
+        if crate::safe_mode() {
+            return Err("安全模式下配置只读 / Read-only safe mode".into());
+        }
         self.validate()?;
         let write = || -> std::io::Result<()> {
             fs::create_dir_all(dir)?;
@@ -282,12 +311,34 @@ impl Config {
                     Err(err) => return Err(err),
                 }
             }
-            let tmp = dir.join("settings.tmp");
-            fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
-            if Self::read(&file).is_some() {
-                fs::copy(&file, dir.join("settings.bak"))?;
+            let replace = |dest: &Path, bytes: &[u8]| -> std::io::Result<()> {
+                use std::io::Write;
+                let tmp = dest.with_extension(format!(
+                    "{}.tmp",
+                    windows::core::GUID::new()
+                        .map_err(std::io::Error::other)?
+                        .data1
+                ));
+                let mut out = fs::File::create_new(&tmp)?;
+                let result = (|| {
+                    out.write_all(bytes)?;
+                    out.sync_all()?;
+                    drop(out);
+                    fs::rename(&tmp, dest)
+                })();
+                if result.is_err() {
+                    let _ = fs::remove_file(&tmp);
+                }
+                result
+            };
+            let bytes = serde_json::to_vec_pretty(self)?;
+            if let Some(valid) = Self::read(&file) {
+                replace(
+                    &dir.join("settings.bak"),
+                    &serde_json::to_vec_pretty(&valid)?,
+                )?;
             }
-            fs::rename(tmp, file)
+            replace(&file, &bytes)
         };
         write().map_err(|e| e.to_string())
     }
@@ -557,4 +608,34 @@ fn clipboard_recovery_is_opt_in() {
         std::fs::remove_file(path.join(file)).unwrap();
     }
     std::fs::remove_dir(path).unwrap();
+}
+
+#[test]
+fn recovery_and_theme_reset() {
+    let dir = std::env::temp_dir().join(format!(
+        "wox-theme-{}",
+        windows::core::GUID::new().unwrap().data1
+    ));
+    let c = Config {
+        font: 19,
+        english: true,
+        check_updates: true,
+        ..Default::default()
+    };
+    c.save(&dir).unwrap();
+    Config::reset_theme(&dir).unwrap();
+    let reset = Config::load(&dir);
+    assert_eq!(reset.font, Config::default().font);
+    assert!(reset.english);
+    fs::write(dir.join("settings.json"), b"{").unwrap();
+    assert!(Config::reset_theme(&dir).is_err());
+    let recovered = Config::load(&dir);
+    assert_eq!(recovered.font, 19);
+    assert!(!recovered.check_updates);
+    recovered.save(&dir).unwrap();
+    assert_eq!(Config::read(&dir.join("settings.bak")), Some(c));
+    for file in ["settings.json", "settings.bak"] {
+        fs::remove_file(dir.join(file)).unwrap();
+    }
+    fs::remove_dir(dir).unwrap();
 }
