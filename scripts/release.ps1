@@ -6,12 +6,12 @@ $version=($metadata.packages|Where-Object name -eq 'wox-rust').version
 $name="WoxRust-$version-windows-x64"
 $dir="target/package/$name"
 New-Item -ItemType Directory -Force $dir | Out-Null
-$env:CARGO_TARGET_DIR="target"
+if(!$env:CARGO_TARGET_DIR){$env:CARGO_TARGET_DIR="target"}
 cargo build --offline --release --locked
 if($LASTEXITCODE){throw 'Build failed'}
 $dll='target/sdk/dll/Everything64.dll'
 if((Get-FileHash $dll).Hash -ne '81B5BE18126ACD2C2B913F8F4A821E476B18393CDD3DEBD03387C50AFD8DB88F'){throw 'SDK changed: check binary and license before packaging'}
-Copy-Item target/release/wox-rust.exe,$dll,docs/README.txt $dir -Force
+Copy-Item "$env:CARGO_TARGET_DIR/release/wox-rust.exe",$dll,docs/README.txt $dir -Force
 Copy-Item LICENSE "$dir/LICENSE.txt" -Force
 $notices=@(
  'Wox Rust | third-party notices'

@@ -14,7 +14,10 @@ unsafe extern "system" {
 }
 unsafe fn pump(h: HWND) {
     let mut msg = zeroed();
-    while PeekMessageW(&mut msg, h, 0, 0, PM_REMOVE) != 0 {
+    // Match the production message loop. A launcher-only filter leaves
+    // thread and auxiliary IME messages queued across thousands of cycles.
+    while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
+        TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
     UpdateWindow(h);
@@ -51,6 +54,7 @@ fn stability() {
             "iteration,wake_us,app_us,file_us,handles,gdi,user,private_bytes,show_us,focus_us,paint_us"
         )
         .unwrap();
+        let mut seen = std::collections::HashSet::new();
         let boot = Instant::now();
         let (h, e) = create_window();
         SetWindowPos(h, null_mut(), -30000, -30000, 800, 118, SWP_NOACTIVATE);
@@ -126,6 +130,38 @@ fn stability() {
                 ),
                 0
             );
+            if n % 250 == 0 || n == 1 {
+                let mut modules = [null_mut(); 1024];
+                let mut bytes = 0;
+                if K32EnumProcessModules(
+                    process,
+                    modules.as_mut_ptr(),
+                    size_of_val(&modules) as _,
+                    &mut bytes,
+                ) != 0
+                {
+                    let root = std::env::var("SystemRoot")
+                        .unwrap_or_default()
+                        .to_lowercase();
+                    for &module in modules.iter().take(bytes as usize / size_of::<HANDLE>()) {
+                        let mut path = [0u16; 1024];
+                        let len = K32GetModuleFileNameExW(
+                            process,
+                            module,
+                            path.as_mut_ptr(),
+                            path.len() as _,
+                        ) as usize;
+                        let path = String::from_utf16_lossy(&path[..len]);
+                        if !path.to_lowercase().starts_with(&root) && seen.insert(module as usize) {
+                            println!(
+                                "cycle={n} private={} module={}",
+                                memory.PrivateUsage,
+                                path.rsplit('\\').next().unwrap_or("")
+                            );
+                        }
+                    }
+                }
+            }
             writeln!(
                 out,
                 "{n},{wake},{app},{file},{handles},{},{},{},{show},{focus},{paint}",

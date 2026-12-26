@@ -304,7 +304,9 @@ pub unsafe fn sync_clip_timer(h: HWND) {
     }
 }
 unsafe fn focus_input(h: HWND, edit: HWND) {
-    SetForegroundWindow(h);
+    if GetForegroundWindow() != h {
+        SetForegroundWindow(h);
+    }
     if GetFocus() != edit {
         SetFocus(edit);
     }
@@ -318,8 +320,8 @@ unsafe fn show(h: HWND) {
         PASTE_TARGET.set((previous, pid));
     }
     KillTimer(h, 89);
-    InvalidateRect(h, null(), 1);
-    InvalidateRect(GetDlgItem(h, EDIT), null(), 1);
+    InvalidateRect(h, null(), 0);
+    InvalidateRect(GetDlgItem(h, EDIT), null(), 0);
     let mut p = zeroed();
     GetCursorPos(&mut p);
     position(
@@ -1162,6 +1164,8 @@ unsafe fn create_window() -> (HWND, HWND) {
         null(),
     );
     assert!(!edit.is_null());
+    // Only the edit accepts composition. Keep its default IME context intact.
+    ImmAssociateContext(h, null_mut());
     SetWindowSubclass(edit, Some(input_proc), 1, 0);
     SendMessageW(
         edit,

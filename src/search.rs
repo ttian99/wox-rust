@@ -519,6 +519,29 @@ impl Index {
         } else {
             previous.0.clear();
         }
+        // A suffix followed by an earlier fragment (文档腾 → 腾讯文档)
+        // can appear only after the last character arrives. Bypass prefix cache.
+        if (9..=36).contains(&query.len()) && query.chars().all(|c| matches!(c, '一'..='鿿')) {
+            let seen: std::collections::HashSet<_> = hits.iter().map(|h| h.index).collect();
+            for (index, keys) in self.keys.iter().enumerate() {
+                if self.masks[index] & required != required || seen.contains(&index) {
+                    continue;
+                }
+                let name = &keys[0].text;
+                for (split, _) in query.char_indices().skip(1) {
+                    let (first, last) = query.split_at(split);
+                    if let Some((before, _)) = name.split_once(first)
+                        && before.contains(last)
+                    {
+                        if let Some(mut hit) = combined(&keys[..1], &[first, last], index) {
+                            hit.score = hit.score.min(420);
+                            hits.push(hit);
+                        }
+                        break;
+                    }
+                }
+            }
+        }
         // Typo matches are not monotonic, so never include them in the prefix cache.
         if (4..=32).contains(&query.len())
             && query.bytes().all(|c| c.is_ascii_alphabetic() || c == b'+')
@@ -568,6 +591,9 @@ mod tests {
             assert_eq!(idx.find(q).len(), 1);
         }
         assert!(idx.find("，、").is_empty());
+        let idx = Index::new(vec![app("腾讯文档")], true);
+        assert_eq!(idx.find("文档腾").len(), 1);
+        assert!(idx.find("档腾腾").is_empty());
     }
     #[test]
     #[cfg(feature = "pinyin")]

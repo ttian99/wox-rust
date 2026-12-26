@@ -623,6 +623,20 @@ fn clipboard_recovery_is_opt_in() {
 }
 
 #[test]
+fn search_migration() {
+    let mut cfg: Config = serde_json::from_str(r#"{"version":1,"pinyin":true}"#).unwrap();
+    assert_eq!(cfg.search, Default::default());
+    cfg.search.retroflex = true;
+    cfg.search
+        .synonyms
+        .insert("开发".into(), vec!["Code".into()]);
+    assert_eq!(
+        serde_json::from_slice::<Config>(&serde_json::to_vec(&cfg).unwrap()).unwrap(),
+        cfg
+    );
+    cfg.validate().unwrap();
+}
+#[test]
 fn recovery_and_theme_reset() {
     let dir = std::env::temp_dir().join(format!(
         "wox-theme-{}",

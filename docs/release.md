@@ -1,4 +1,4 @@
-# Wox Rust 1.5.1 发布与验收
+# Wox Rust 1.6.0 发布与验收
 
 [项目首页](../README.md) · [使用指南](guide.md) · [随包速查](README.txt) · [插件协议](plugins.md) · [进度和实测数据](p10-p19.md)
 
@@ -17,7 +17,7 @@ v1.4.0 尚无应用内更新。v1.5.0 起启用独立更新签名，Windows 程�
 ## v1.5.1 起的发布顺序
 
 1. 本地和 Windows CI 使用 `rust-toolchain.toml` 指定的 Rust 1.91.1。升级工具链时同步验证 rustfmt、Clippy、常规测试、插件、签名与回滚。先更新版本、MSI ProductCode、跨版本基线及文档，推送 main。
-2. 在干净的发布提交上运行 `./scripts/check-release-ci.ps1 -Commit (git rev-parse HEAD) -Tag v1.5.1`，成功后才创建并推送同提交的带注释标签。标签工作流会复核 main 的结果。失败时停止发布，保留已公开的标签。
+2. 在干净的发布提交上运行 `./scripts/check-release-ci.ps1 -Commit (git rev-parse HEAD) -Tag v1.6.0`，成功后才创建并推送同提交的带注释标签。标签工作流会复核 main 的结果。失败时停止发布，保留已公开的标签。
 3. 使用本地签名时，以 `-IncludeTag` 再次检查两次构建。下载对应标签运行的 windows-x64 制品，核对 GitHub 制品摘要及 commit.txt。将 ZIP、MSI、两个摘要、CSV 和 commit.txt 放入 target/package。ZIP 解压到同名无扩展名目录。检查版本和文件清单，完成 MSI 管理解包、签名、跨版本与窗口验收。禁止签名后再打包。
 4. 在 GitHub 建立草稿，上传六个主包附件和三个经核对的示例 ZIP。通过进程环境变量 GH_TOKEN 提供有权读取草稿的凭据，用独立进程运行 `pwsh -NoProfile -File scripts/verify-release-assets.ps1 -ReleaseId <草稿数字编号>`。仅在验证通过后公开。公开后无需令牌再次检查，并用更新器实测 latest 和两种包的下载验签。
 
@@ -126,4 +126,4 @@ pwsh -NoProfile -File scripts/verify-release.ps1
 
 上传中断后先保持原标签、提交和已签名制品。运行 `pwsh -NoProfile -File scripts/verify-release-assets.ps1 -ReleaseId <编号> -ResumeDraft`，使用环境变量 GH_TOKEN，仅补传草稿中缺失的附件。若存在额外、重复、上传不完整或摘要冲突的附件，先人工核查，脚本不会删除、覆盖或发布。完成后按原流程再次只读核验。
 
-手动工作流和标签构建会在托管 Windows 上运行 test-msi-lifecycle.ps1，使用固定摘要的 1.5.0 作为旧版，验收安装、升级、降级拦截和卸载后的配置保留。升级基线时同步维护版本和摘要。本地只传 -MetadataOnly。
+手动工作流和标签构建会在托管 Windows 上运行 test-msi-lifecycle.ps1，使用固定摘要的 1.5.1 作为旧版，验收安装、升级、降级拦截和卸载后的配置保留。升级基线时同步维护版本和摘要。本地只传 -MetadataOnly。

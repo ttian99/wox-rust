@@ -43,7 +43,7 @@ $sum.Persist()
 Invoke-MsiQuery 'CREATE TABLE ~Property~ (~Property~ CHAR(72) NOT NULL, ~Value~ CHAR(0) NOT NULL LOCALIZABLE PRIMARY KEY ~Property~)'
 # Keep the UpgradeCode stable and use a new ProductCode for each major upgrade.
 $props=@{
- ProductCode='{D3644389-2D39-45C1-8FFD-00B42F458B90}'
+ ProductCode='{5F275FCF-B785-40F4-9D60-31B3A832D9E5}'
  UpgradeCode='{C2726377-A029-4502-A022-081DD8A545AA}'
  ProductName='Wox Rust'
  ProductLanguage='1033'

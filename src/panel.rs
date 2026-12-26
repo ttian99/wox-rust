@@ -1215,28 +1215,27 @@ pub unsafe fn paint(h: HWND, dc: HDC) {
             );
             let path_size = scale(p.cfg.path_font);
             let old = SelectObject(dc, draw_font(path_size, false));
-            let label;
-            let detail = if p.cfg.search.explain && !hit.reason.is_empty() {
-                label = format!(
-                    "{}{} · {}",
-                    hit.reason,
-                    if hit.personalized {
-                        " + 历史/History"
-                    } else {
-                        ""
-                    },
-                    app.id
-                );
-                &label
-            } else {
-                &app.id
+            let reason = match hit.reason.split_once('/') {
+                Some((zh, en)) if p.cfg.search.explain => {
+                    let tag = if p.cfg.english { en } else { zh };
+                    let boost = match (hit.personalized, p.cfg.english) {
+                        (true, true) => " + History",
+                        (true, false) => " + 历史",
+                        _ => "",
+                    };
+                    format!("{tag}{boost} · ")
+                }
+                _ => String::new(),
             };
-            let subtitle = short_path(detail, |part| {
+            let fits = |part: &str| {
                 let wide: Vec<_> = part.encode_utf16().take(8192).collect();
                 let mut bounds = zeroed();
-                GetTextExtentPoint32W(dc, wide.as_ptr(), wide.len() as i32, &mut bounds) != 0
-                    && bounds.cx <= text_right - scale(66)
-            });
+                GetTextExtentPoint32W(dc, wide.as_ptr(), wide.len() as i32, &mut bounds);
+                bounds.cx
+            };
+            let available = text_right - scale(66) - fits(&reason);
+            let path = short_path(&app.id, |part| fits(part) <= available);
+            let subtitle = reason + &path;
             SelectObject(dc, old);
             line(
                 dc,

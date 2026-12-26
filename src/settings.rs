@@ -89,6 +89,7 @@ const PAGES: [&[i32]; 9] = [
     ],
     &[
         24, 25, 26, 27, 28, 29, 74, 200, 201, 202, 203, 204, 205, 206, 207, 271, 272, 273, 274,
+        275, 276,
     ],
     &[31, 32, 33, 34, 75, 76, 77, 78, 215, 216, 217, 218, 226, 227],
     &[4, 79, 80, 110, 111, 112, 113, 114, 116, 120, 121, 228, 229],
@@ -370,7 +371,64 @@ impl Editor {
 thread_local! {
     static SYNONYMS:std::cell::RefCell<std::collections::BTreeMap<String,Vec<String>>>=const{std::cell::RefCell::new(std::collections::BTreeMap::new())};
 }
+type Dictionary = std::collections::BTreeMap<String, Vec<String>>;
+fn dictionary_text(dict: &Dictionary) -> String {
+    dict.iter()
+        .map(|(word, apps)| format!("{word} = {}", apps.join(" | ")))
+        .collect::<Vec<_>>()
+        .join("\r\n")
+}
+fn dictionary(raw: &str) -> Result<Dictionary, String> {
+    let mut dict = Dictionary::new();
+    for (n, line) in raw.lines().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let error = || {
+            format!(
+                "同义词第 {} 行格式错误或重复 / Invalid or duplicate synonym #{}",
+                n + 1,
+                n + 1
+            )
+        };
+        let (word, names) = line.split_once('=').ok_or_else(error)?;
+        let word = word.trim().to_lowercase();
+        let mut apps = Vec::new();
+        if !names.trim().is_empty() {
+            for name in names.split('|').map(str::trim) {
+                if name.is_empty() || name.chars().any(char::is_control) {
+                    return Err(error());
+                }
+                apps.push(name.to_owned());
+            }
+        }
+        if word.is_empty()
+            || word.chars().any(char::is_control)
+            || dict.insert(word, apps).is_some()
+        {
+            return Err(error());
+        }
+    }
+    Ok(dict)
+}
+unsafe fn read_dictionary(h: HWND) -> Result<Dictionary, String> {
+    let raw = text(h, 276);
+    SYNONYMS.with_borrow(|saved| {
+        let original = dictionary_text(saved);
+        if raw == original {
+            return Ok(saved.clone());
+        }
+        if dictionary(&original).as_ref() != Ok(saved) {
+            return Err(
+                "原词典包含特殊字符，请在配置文件中编辑 / Edit special entries in settings.json"
+                    .into(),
+            );
+        }
+        dictionary(&raw)
+    })
+}
 unsafe fn populate(h: HWND, c: &Config) {
+    SetDlgItemTextW(h, 276, wide(&dictionary_text(&c.search.synonyms)).as_ptr());
     SYNONYMS.replace(c.search.synonyms.clone());
     for (id, value) in [
         (10, c.hotkey.clone()),
@@ -837,7 +895,7 @@ unsafe fn read(h: HWND) -> Result<Config, String> {
             nasal: checked(h, 272),
             disable_synonyms: !checked(h, 273),
             explain: checked(h, 274),
-            synonyms: SYNONYMS.with_borrow(Clone::clone),
+            synonyms: read_dictionary(h)?,
         },
         files: checked(h, 24),
         programs: checked(h, 25),
@@ -1802,7 +1860,7 @@ pub unsafe fn show(owner: HWND) {
             3 => (24, 130, 572),
             _ => (
                 24 + ((i as i32 - 4) % 2) * 288,
-                116 + (i as i32 - 4) / 2 * 78,
+                112 + (i as i32 - 4) / 2 * 64,
                 266,
             ),
         };
@@ -1824,34 +1882,34 @@ pub unsafe fn show(owner: HWND) {
     .enumerate()
     {
         let i = i as i32;
-        caption(200 + i, hint, 24 + i % 2 * 288, 148 + i / 2 * 78, 270);
+        caption(200 + i, hint, 24 + i % 2 * 288, 140 + i / 2 * 64, 270);
     }
     for (id, x, y, title, on) in [
         (
             271,
             24,
-            336,
+            300,
             label("模糊拼音 · 平翘舌", "Pinyin: z/zh, c/ch, s/sh"),
             c.search.retroflex,
         ),
         (
             272,
             312,
-            336,
+            300,
             label("模糊拼音 · 前后鼻音", "Pinyin: n/ng"),
             c.search.nasal,
         ),
         (
             273,
             24,
-            368,
+            332,
             label("程序同义词", "App synonyms"),
             !c.search.disable_synonyms,
         ),
         (
             274,
             312,
-            368,
+            332,
             label("显示匹配原因", "Show match reasons"),
             c.search.explain,
         ),
@@ -1859,7 +1917,7 @@ pub unsafe fn show(owner: HWND) {
         add(id, "BUTTON", title, x, y, 266, 28, 3);
         check(h, id, on);
     }
-    caption(206, &panel::source_status(en), 24, 402, 568);
+    caption(206, &panel::source_status(en), 24, 364, 568);
     add(
         207,
         "BUTTON",
@@ -1870,6 +1928,27 @@ pub unsafe fn show(owner: HWND) {
         34,
         0,
     );
+    caption(
+        275,
+        label(
+            "同义词 · 每行一组，例如  开发 = Code | Rider",
+            "One synonym per line, e.g. dev = Code | Rider",
+        ),
+        24,
+        396,
+        568,
+    );
+    let editor = add(
+        276,
+        "EDIT",
+        &dictionary_text(&c.search.synonyms),
+        186,
+        428,
+        410,
+        68,
+        WS_BORDER | WS_VSCROLL | 4 | 64 | 4096,
+    );
+    SendMessageW(editor, 0x00c5, 600000, 0);
     SetTimer(h, 1, 400, None);
     add(
         3,
@@ -2787,6 +2866,18 @@ fn preferences_roundtrip() {
         cycle_page(h, false);
         assert_eq!(text(h, 61), text(h, 40));
         let original = panel::config().0;
+        SetDlgItemTextW(h, 276, w!("浏览器 = Chrome | Edge"));
+        assert_eq!(
+            read(h).unwrap().search.synonyms["浏览器"],
+            ["Chrome", "Edge"]
+        );
+        SetDlgItemTextW(h, 276, w!("invalid"));
+        assert!(read(h).is_err());
+        SetDlgItemTextW(
+            h,
+            276,
+            wide(&dictionary_text(&original.search.synonyms)).as_ptr(),
+        );
         for i in 0..crate::themes::NAMES.len() {
             let id = crate::themes::FIRST as usize + i;
             assert_eq!(SendDlgItemMessageW(h, 35, CB_SETCURSEL, id, 0), id as isize);
@@ -2959,5 +3050,16 @@ fn preferences_roundtrip() {
         DestroyWindow(h);
         assert!(WINDOW.get().is_null());
         assert_eq!(panel::config().0, original);
+    }
+}
+
+#[test]
+fn synonym_editor() {
+    let raw = "编辑器 = Visual Studio Code | Note\r\n音乐 = ";
+    let data = dictionary(raw).unwrap();
+    assert_eq!(dictionary(&dictionary_text(&data)).unwrap(), data);
+    assert!(data["音乐"].is_empty());
+    for bad in ["a=x\nA=y", "=x", "x=a|", "broken"] {
+        assert!(dictionary(bad).is_err());
     }
 }

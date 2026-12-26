@@ -21,6 +21,35 @@ unsafe extern "system" fn receive(h: HWND, m: u32, a: usize, b: isize) -> isize 
     }
 }
 
+// Keep a reference only while the search worker is alive. Standalone probes
+// still unload immediately so a missing DLL can be restored without restarting.
+pub struct WarmSdk(HMODULE);
+impl Drop for WarmSdk {
+    fn drop(&mut self) {
+        unsafe {
+            FreeLibrary(self.0);
+        }
+    }
+}
+pub fn warm_sdk() -> Option<WarmSdk> {
+    let file = std::env::current_exe()
+        .ok()?
+        .with_file_name("Everything64.dll");
+    let path: Vec<_> = file.as_os_str().encode_wide().chain([0]).collect();
+    let module = unsafe {
+        LoadLibraryExW(
+            path.as_ptr(),
+            std::ptr::null_mut(),
+            LOAD_LIBRARY_SEARCH_SYSTEM32 | LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR,
+        )
+    };
+    if module.is_null() {
+        None
+    } else {
+        Some(WarmSdk(module))
+    }
+}
+
 pub fn probe() -> Result<(), i32> {
     let rows = lookup("notepad.exe", 1)?;
     if rows.is_empty() { Err(23) } else { Ok(()) }

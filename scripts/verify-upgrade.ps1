@@ -1,5 +1,5 @@
 # Read-only checks. Does not register or uninstall an MSI.
-param([string]$Previous='1.5.0',[string]$Current='1.5.1',[string]$PreviousDirectory="$PSScriptRoot/../target/package")
+param([string]$Previous='1.5.1',[string]$Current='1.6.0',[string]$PreviousDirectory="$PSScriptRoot/../target/package")
 $ErrorActionPreference='Stop'
 $installer=New-Object -ComObject WindowsInstaller.Installer
 function Read-Column($Database,$Query) {

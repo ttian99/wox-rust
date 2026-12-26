@@ -1,4 +1,4 @@
-param([ValidateRange(10,86400)][int]$Seconds=28800,[string]$Version='1.5.1',[switch]$EnforceIdle,[switch]$ProbeInput,[string]$Directory)
+param([ValidateRange(10,86400)][int]$Seconds=28800,[string]$Version='1.6.0',[switch]$EnforceIdle,[switch]$ProbeInput,[string]$Directory)
 $ErrorActionPreference='Stop'
 if(!$Directory){$Directory="$PSScriptRoot/../target/package/WoxRust-$Version-windows-x64"}
 $exe=(Resolve-Path "$Directory/wox-rust.exe").Path

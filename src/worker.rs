@@ -320,6 +320,8 @@ impl Worker {
         let signal = wake.clone();
         std::thread::spawn(move || {
             let mut library = crate::bookmarks::Library::default();
+            #[cfg(feature = "everything")]
+            let mut sdk = None;
             while let Ok(first) = queries.recv() {
                 let (seq, q) = queries.try_iter().last().unwrap_or(first);
                 if q.trim().is_empty() {
@@ -339,7 +341,16 @@ impl Worker {
                         folders(path)
                     } else {
                         #[cfg(feature = "everything")]
-                        let result = crate::platform::windows::lookup(&q, seq as u32);
+                        let result = {
+                            if sdk.is_none() {
+                                sdk = crate::platform::windows::warm_sdk();
+                            }
+                            let result = crate::platform::windows::lookup(&q, seq as u32);
+                            if result.is_err() {
+                                sdk = None;
+                            }
+                            result
+                        };
                         #[cfg(not(feature = "everything"))]
                         let result = Err(20);
                         let path = std::path::Path::new(q.trim());
