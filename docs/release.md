@@ -126,4 +126,4 @@ pwsh -NoProfile -File scripts/verify-release.ps1
 
 上传中断后先保持原标签、提交和已签名制品。运行 `pwsh -NoProfile -File scripts/verify-release-assets.ps1 -ReleaseId <编号> -ResumeDraft`，使用环境变量 GH_TOKEN，仅补传草稿中缺失的附件。若存在额外、重复、上传不完整或摘要冲突的附件，先人工核查，脚本不会删除、覆盖或发布。完成后按原流程再次只读核验。
 
-手动工作流和标签构建会在托管 Windows 上运行 test-msi-lifecycle.ps1，使用固定摘要的 1.5.1 作为旧版，验收安装、升级、降级拦截和卸载后的配置保留。升级基线时同步维护版本和摘要。本地只传 -MetadataOnly。
+手动工作流、main 推送及标签构建会在托管 Windows 上运行 test-msi-lifecycle.ps1，使用固定摘要的 1.5.1 作为旧版，验收安装、升级、降级拦截和卸载后的配置保留。升级基线时同步维护版本和摘要。本地只传 -MetadataOnly。

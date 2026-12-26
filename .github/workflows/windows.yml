@@ -50,7 +50,7 @@ jobs:
           ./scripts/verify-installer.ps1 -Directory $base
           git rev-parse HEAD | Set-Content target/package/commit.txt -Encoding ascii
       - name: Test MSI lifecycle on a disposable Windows runner
-        if: github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
+        if: github.event_name == 'workflow_dispatch' || github.event_name == 'push'
         env:
           WOX_CI_HOST: ${{ runner.environment }}
         run: pwsh -NoProfile -File scripts/test-msi-lifecycle.ps1
