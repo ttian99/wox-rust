@@ -11,6 +11,21 @@ Windows x64 上的轻量启动器，使用 Rust 和原生 Win32 界面实现。�
 
 [使用指南](docs/guide.md) · [插件开发](docs/plugins.md) · [构建与发布](docs/release.md) · [第三轮开发计划](docs/p20-p29.md) · [第二轮计划与实测](docs/p10-p19.md)
 
+## v1.7.0 本地候选版
+
+下方公开下载仍为 v1.6.0。候选版新增三种首页、结果分组和文件预览，详见[使用指南](docs/guide.md)。
+
+- 输入 `:file type:code`，选择本地源码文件后按 **F3**。按 **Shift + PgUp / PgDn** 翻阅右栏内容。
+- 用 **Insert** 或 **Ctrl + 单击** 勾选文件，再按 **Ctrl + K** 批量复制文件、路径或名称。
+- 按 **Ctrl + L** 调整筛选条件，**Ctrl + S** 保存或取消保存，输入 `:saved` 找回搜索。
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/preview-dark.png">
+  <img src="docs/images/preview-light.png" alt="文件多选与 Rust 源码预览" width="800">
+</picture>
+
+![文件筛选与保存搜索](docs/images/file-filters.png)
+
 ## 下载与升级
 
 | 下载 v1.6.0 | 启动方法 | 校验文件 |

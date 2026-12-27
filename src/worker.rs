@@ -323,7 +323,9 @@ impl Worker {
             let mut library = crate::bookmarks::Library::default();
             #[cfg(feature = "everything")]
             let mut sdk = None;
-            while let Ok(first) = queries.recv() {
+            #[allow(unused_mut)]
+            let mut next = None;
+            while let Some(first) = next.take().or_else(|| queries.recv().ok()) {
                 let (seq, q) = queries.try_iter().last().unwrap_or(first);
                 if q.trim().is_empty() {
                     continue;
@@ -343,11 +345,27 @@ impl Worker {
                     } else {
                         #[cfg(feature = "everything")]
                         let result = {
+                            #[cfg(test)]
+                            lookup_trace::mark(seq, "dequeued");
                             if sdk.is_none() {
                                 sdk = crate::platform::windows::warm_sdk();
                             }
-                            let result = crate::platform::windows::lookup(&q, seq as u32);
-                            if result.is_err() {
+                            #[cfg(test)]
+                            lookup_trace::mark(seq, "sdk_loaded");
+                            let result = sdk.as_ref().ok_or(20).and_then(|library| {
+                                library.search(
+                                    &q,
+                                    seq as u32,
+                                    std::time::Duration::from_millis(900),
+                                    || {
+                                        next = queries.try_recv().ok();
+                                        next.is_some()
+                                    },
+                                )
+                            });
+                            #[cfg(test)]
+                            lookup_trace::mark(seq, "sdk_done");
+                            if result.is_err() && result != Err(28) {
                                 sdk = None;
                             }
                             result
@@ -389,6 +407,9 @@ impl Worker {
                         Event::Files(seq, Err(26))
                     }
                 });
+                if next.is_some() {
+                    continue;
+                }
                 if reply.send(event).is_err() {
                     break;
                 }
@@ -787,4 +808,34 @@ fn offline_scope() {
     );
     assert!(limited_files(&format!("{q} modified:today")).is_none());
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(test)]
+pub(crate) mod lookup_trace {
+    use std::{sync::Mutex, time::Instant};
+    struct Trace {
+        start: Instant,
+        seq: u64,
+        marks: Vec<(&'static str, u128)>,
+    }
+    static TRACE: Mutex<Option<Trace>> = Mutex::new(None);
+    pub fn start(seq: u64) {
+        if std::env::var_os("WOX_MEASURE").is_some() {
+            *TRACE.lock().unwrap() = Some(Trace {
+                seq,
+                start: Instant::now(),
+                marks: vec![],
+            });
+        }
+    }
+    pub fn mark(seq: u64, stage: &'static str) {
+        if let Some(trace) = TRACE.lock().unwrap().as_mut().filter(|t| t.seq == seq) {
+            trace.marks.push((stage, trace.start.elapsed().as_micros()));
+        }
+    }
+    pub fn report() {
+        if let Some(t) = TRACE.lock().unwrap().take() {
+            println!("file_trace_us seq={} {:?}", t.seq, t.marks)
+        }
+    }
 }

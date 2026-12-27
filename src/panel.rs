@@ -103,7 +103,8 @@ impl Panel {
         rows
     }
     fn saved(&self, term: &str) -> Vec<crate::tools::Row> {
-        let frequent = term.starts_with('*');
+        let only_searches = crate::core::arguments(&self.query.raw, ":saved").is_some();
+        let frequent = !only_searches && term.starts_with('*');
         let filter = term.trim_start_matches('*').trim().to_lowercase();
         let mut apps: Vec<_> = if frequent {
             self.idx
@@ -128,6 +129,12 @@ impl Panel {
                 })
                 .collect()
         };
+        if only_searches {
+            apps.retain(|a| {
+                a.id.strip_prefix("wox:query:")
+                    .is_some_and(crate::filters::explicit)
+            })
+        }
         apps.retain(|a| !self.records.is_hidden(&a.id));
         apps.retain(|a| {
             a.name.to_lowercase().contains(&filter) || a.id.to_lowercase().contains(&filter)
@@ -138,7 +145,11 @@ impl Panel {
         if apps.is_empty() {
             return vec![(
                 "暂无匹配 · No matches".into(),
-                "b 收藏 / Favorites  ·  b * 常用 / Frequent".into(),
+                if only_searches {
+                    "Ctrl+S 保存文件搜索 / Save file search".into()
+                } else {
+                    "b 收藏 / Favorites  ·  b * 常用 / Frequent".into()
+                },
                 Action::Ignore,
             )];
         }
@@ -479,6 +490,8 @@ pub unsafe fn changed(h: HWND) {
             }
             if let Some(w) = &p.worker {
                 let request = p.query.raw.clone();
+                #[cfg(test)]
+                crate::worker::lookup_trace::start(p.query.seq);
                 let _ = w.files.send((p.query.seq, request));
             }
         }
@@ -544,6 +557,8 @@ pub unsafe fn ready(h: HWND) {
                     }
                 }
                 Event::Files(seq, result) => {
+                    #[cfg(test)]
+                    crate::worker::lookup_trace::mark(seq, "ui");
                     KillTimer(h, 94);
                     if !p.expire_lookup(std::time::Instant::now()) {
                         p.accept(seq, result);
@@ -1200,7 +1215,7 @@ pub unsafe fn paint(h: HWND, dc: HDC) {
         }
         let mut rc = rc;
         if let Some(id) = p.preview_path() {
-            let split = rc.right * 56 / 100;
+            let split = preview::split(rc.right, dpi);
             p.preview.draw(
                 dc,
                 RECT {
@@ -1504,7 +1519,11 @@ impl Panel {
         let mut r = zeroed();
         GetClientRect(h, &mut r);
         let x = b as i16 as i32;
-        if x < 0 || x >= r.right || (self.preview_path().is_some() && x >= r.right * 56 / 100) {
+        if x < 0
+            || x >= r.right
+            || (self.preview_path().is_some()
+                && x >= preview::split(r.right, GetDpiForWindow(h) as i32))
+        {
             return None;
         }
         self.row_at(mouse_y(h, b))
@@ -1709,6 +1728,15 @@ pub unsafe fn key(h: HWND, key: u16, alt: bool) -> bool {
     key_with_modifiers(h, key, alt, shift, ctrl)
 }
 unsafe fn key_with_modifiers(h: HWND, key: u16, alt: bool, shift: bool, ctrl: bool) -> bool {
+    if !alt
+        && !ctrl
+        && shift
+        && matches!(key, VK_NEXT | VK_PRIOR)
+        && PANEL.with_borrow(|p| p.preview_path().is_some() && p.preview.scroll(key == VK_NEXT))
+    {
+        InvalidateRect(h, std::ptr::null(), 0);
+        return true;
+    }
     if !alt && ctrl && !shift && key == VK_S {
         let save = PANEL.with_borrow(|p| {
             let menu = p.overlay.as_ref()?;
@@ -2648,6 +2676,12 @@ unsafe fn set_clipboard(h: HWND, format: u32, data: &[u8]) -> bool {
     std::ptr::copy_nonoverlapping(data.as_ptr(), dst.cast(), data.len());
     GlobalUnlock(mem);
     if OpenClipboard(h) != 0 {
+        #[cfg(test)]
+        if CountClipboardFormats() != 0 {
+            CloseClipboard();
+            GlobalFree(mem);
+            return false;
+        }
         let ok = EmptyClipboard() != 0 && !SetClipboardData(format, mem).is_null();
         CloseClipboard();
         if ok {
@@ -3033,7 +3067,11 @@ pub unsafe fn apply(h: HWND, c: crate::config::Config, logging: bool) {
 pub mod bench {
     use super::*;
     pub fn preview_fixture() {
-        let root = std::env::current_dir().unwrap();
+        let root = if std::env::var_os("WOX_RENDER_TEST").is_some() {
+            std::path::PathBuf::from(r"C:\Projects\WoxRust")
+        } else {
+            std::env::current_dir().unwrap()
+        };
         PANEL.with_borrow_mut(|p| {
             p.accept(
                 p.query.seq,
@@ -3045,10 +3083,13 @@ pub mod bench {
                     "src/main.rs",
                 ]
                 .into_iter()
-                .map(|x| root.join(x).display().to_string())
+                .map(|x| root.join(x.replace('/', "\\")).display().to_string())
                 .collect()),
             )
         });
+    }
+    pub fn scroll(down: bool) -> bool {
+        PANEL.with_borrow(|p| p.preview.scroll(down))
     }
     pub fn preview_status() -> (bool, usize, bool) {
         PANEL.with_borrow(|p| (p.preview.ready(), p.marked.len(), p.overlay.is_some()))

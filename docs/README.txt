@@ -1,6 +1,13 @@
-Wox Rust 标准版 1.6.0 · Windows x64
+Wox Rust 标准版 1.7.0 · Windows x64
 ====================================
 解压到固定目录，保留 Everything64.dll 和程序在同一目录。退出此前的 Rust 实例，双击 wox-rust.exe。程序驻留托盘。文件混搜需要另行安装并运行 Everything，缺少它仍可搜索程序。程序没有 Windows Authenticode 签名。
+
+1.7.0 窗口与文件
+  设置 → 常规可选极简、常用与收藏、仅收藏首页。Ctrl+G 分组，Tab 切换类别，Ctrl+F 在结果中筛选。
+  选中文件按 F3 切换预览，Shift+PgUp/PgDn 翻阅文字。Insert 或 Ctrl+单击多选，再按 Ctrl+K 复制。
+  Ctrl+L 调整文件筛选。Ctrl+S 保存或移除 :file 和 :es 条件，输入 :saved 查看保存的搜索。
+  Everything 离线时可试 :file in:"D:\Projects" type:code，替换为本机目录。最多向下两级，结果可能不完整。
+  命令和网址收藏会保存完整内容，请勿收藏含密码或令牌的参数。选择后再次回车才会执行。
 
 1.6.0 更新与驻留
   设置 → 关于与配置可手动检查更新。启动时检查默认关闭，开启后只提醒，不自动安装。

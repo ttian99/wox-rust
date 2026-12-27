@@ -1,4 +1,4 @@
-param([string]$Directory="target/package/WoxRust-1.6.0-windows-x64",[switch]$NoSdk)
+param([string]$Directory="target/package/WoxRust-1.7.0-windows-x64",[switch]$NoSdk)
 $ErrorActionPreference='Stop'
 Set-Location "$PSScriptRoot/.."
 Add-Type @"
@@ -109,10 +109,16 @@ try{
     foreach($q in "co","code","中文","a"){[void][M0Window]::SendMessage($edit,12,0,$q)}
     Start-Sleep -Milliseconds 1400
     if(!$NoSdk){
+    # A single status row also expands the window while Everything is busy.
+    # Wait for multiple results before sending the one right-click.
     [void][M0Window]::SendMessage($edit,12,0,"ext:pdf")
-    Start-Sleep -Milliseconds 800
-    [void][M0Window]::GetWindowRect($h,$rc)
-    if($rc[3]-$rc[1] -le $before){throw "Missing Everything rows"}
+    $threshold=$before+80*[M0Window]::GetDpiForWindow($h)/96
+    $clock.Restart()
+    do {
+      Start-Sleep -Milliseconds 25
+      [void][M0Window]::GetWindowRect($h,$rc)
+    } while($rc[3]-$rc[1] -lt $threshold -and $clock.ElapsedMilliseconds -lt 1600)
+    if($rc[3]-$rc[1] -lt $threshold){throw "Missing Everything rows after $($clock.ElapsedMilliseconds) ms"}
     [void][M0Window]::PostMessageW($h,517,0,(([int](85*[M0Window]::GetDpiForWindow($h)/96)) * 65536 + 30))
     Start-Sleep -Milliseconds 250
     if([M0Window]::SendMessage($edit,14,0,$null).ToInt32() -ne 0){throw "Menu failed"}

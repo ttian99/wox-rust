@@ -167,6 +167,7 @@ impl Panel {
             }
         });
         let mut choices = vec![];
+        let active_words = crate::filters::words(term).unwrap_or_default();
         for (label, value) in [
             ("文档 / Documents", "type:doc"),
             ("图片 / Images", "type:image"),
@@ -183,8 +184,9 @@ impl Panel {
             ("名称排序 / Name", "sort:name"),
         ] {
             if let Some(q) = change_filter(term, value) {
-                let active = crate::filters::words(term)
-                    .is_ok_and(|words| words.iter().any(|word| word.eq_ignore_ascii_case(value)));
+                let active = active_words
+                    .iter()
+                    .any(|word| word.eq_ignore_ascii_case(value));
                 choices.push((
                     format!("{} {label}", if active { "✓" } else { "＋" }),
                     q.clone(),
@@ -203,6 +205,10 @@ impl Panel {
                 Action::Restore(q),
             ));
         }
+        choices.sort_by_key(|(label, _, _)| !label.starts_with('✓'));
+        if crate::filters::native(raw).is_some() {
+            choices.clear()
+        }
         if let Some(app) = self.saved_search() {
             let name = if self.records.favorites.contains_key(&app.id) {
                 "取消保存 / Remove search"
@@ -217,6 +223,16 @@ impl Panel {
                     Action::Favorite(app),
                 ),
             );
+        }
+        if self.records.favorites.keys().any(|id| {
+            id.strip_prefix("wox:query:")
+                .is_some_and(crate::filters::explicit)
+        }) {
+            choices.push((
+                "已保存的搜索 / Saved searches".into(),
+                ":saved".into(),
+                Action::Restore(":saved ".into()),
+            ));
         }
         choices.push((
             "清空条件 / Reset".into(),
@@ -269,6 +285,12 @@ fn saved_file_conditions() {
     p.query.update(q, &[]);
     let app = p.saved_search().unwrap();
     p.records.favorite(app.id, app.name);
+    p.records.favorite("other".into(), "report.txt".into());
+    p.query.update(":saved report", &[]);
+    p.search();
+    assert_eq!(p.hits.len(), 1);
+    assert!(matches!(p.action(0),Some(Action::Restore(raw)) if raw==q));
+    p.records.favorite("other".into(), "report.txt".into());
     p.query.update("b report", &[]);
     p.search();
     assert!(matches!(p.action(0),Some(Action::Restore(raw)) if raw==q));
@@ -310,4 +332,158 @@ fn folder_tab() {
         p.complete_folder().as_deref(),
         Some(r"cd C:\work 文档\src\")
     );
+}
+
+// The test writer refuses to replace existing clipboard formats.
+#[test]
+#[ignore = "standalone cross-process test, optional empty clipboard"]
+fn isolated_batch_paste() {
+    use std::{
+        fs,
+        os::windows::process::CommandExt,
+        process::{self, Command},
+    };
+    use windows_sys::Win32::System::Memory::*;
+    use windows_sys::Win32::{System::DataExchange::*, UI::Shell::DragQueryFileW};
+    let system = std::env::var_os("WOX_EMPTY_CLIPBOARD_TEST").is_some();
+    let peer = std::env::var("WOX_BATCH_READER").ok();
+    let id = peer.as_ref().map_or(process::id(), |s| {
+        s.split('-').next().unwrap().parse::<u32>().unwrap()
+    });
+    let session = format!("WoxBatch{id}");
+
+    let base = std::env::current_dir()
+        .unwrap()
+        .join("target")
+        .join(&session);
+    let names = ["文 档.txt", "🦀.rs"];
+    let files: Vec<_> = names
+        .iter()
+        .map(|s| base.join(s).display().to_string())
+        .collect();
+    unsafe {
+        let h = CreateWindowExW(
+            0,
+            w!("EDIT"),
+            w!(""),
+            WS_POPUP | ES_MULTILINE as u32,
+            0,
+            0,
+            200,
+            100,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            std::ptr::null(),
+        );
+        assert!(!h.is_null());
+        if let Some(mode) = peer {
+            if system {
+                let mut owner = 0;
+                GetWindowThreadProcessId(GetClipboardOwner(), &mut owner);
+                assert_eq!(owner, id);
+            }
+            let packet = base.join("packet");
+            if mode.ends_with("-0") {
+                let data = if system {
+                    assert_ne!(OpenClipboard(h), 0);
+                    GetClipboardData(15)
+                } else {
+                    let bytes = fs::read(packet).unwrap();
+                    let handle = GlobalAlloc(GMEM_MOVEABLE, bytes.len());
+                    let dst = GlobalLock(handle);
+                    assert!(!dst.is_null());
+                    std::ptr::copy_nonoverlapping(bytes.as_ptr(), dst.cast(), bytes.len());
+                    GlobalUnlock(handle);
+                    handle
+                };
+                assert!(!data.is_null());
+                assert_eq!(DragQueryFileW(data, u32::MAX, null_mut(), 0), 2);
+                for (i, expected) in files.iter().enumerate() {
+                    let mut path = [0u16; 1024];
+                    let n = DragQueryFileW(data, i as u32, path.as_mut_ptr(), 1024);
+                    assert_eq!(String::from_utf16_lossy(&path[..n as usize]), *expected);
+                    fs::copy(expected, base.join("dest").join(names[i])).unwrap();
+                }
+                if system {
+                    CloseClipboard();
+                } else {
+                    GlobalFree(data);
+                }
+            } else {
+                if system {
+                    SendMessageW(h, WM_PASTE, 0, 0);
+                } else {
+                    let text: Vec<_> = fs::read_to_string(packet)
+                        .unwrap()
+                        .encode_utf16()
+                        .chain([0])
+                        .collect();
+                    SendMessageW(h, 0xc2, 0, text.as_ptr() as isize);
+                }
+                let mut text = [0u16; 4096];
+                let n = GetWindowTextW(h, text.as_mut_ptr(), 4096);
+                let expected = if mode.ends_with("-1") {
+                    files.join("\r\n")
+                } else {
+                    names.join("\r\n")
+                };
+                assert_eq!(String::from_utf16_lossy(&text[..n as usize]), expected)
+            }
+        } else {
+            fs::create_dir(&base).unwrap();
+            fs::create_dir(base.join("dest")).unwrap();
+            for (i, file) in files.iter().enumerate() {
+                fs::write(file, names[i]).unwrap()
+            }
+            let mut panel = Panel::default();
+            panel.marked.clone_from(&files);
+            for (i, action) in panel.batch_menu().actions.into_iter().enumerate() {
+                if !system {
+                    let data = match &action {
+                        Action::BatchFiles => drop_bytes(&files).unwrap(),
+                        Action::Text(s) => s.as_bytes().to_vec(),
+                        _ => unreachable!(),
+                    };
+                    fs::write(base.join("packet"), data).unwrap()
+                } else {
+                    assert!(match action {
+                        Action::BatchFiles => set_clipboard(h, 15, &drop_bytes(&files).unwrap()),
+                        Action::Text(text) => clipboard(h, &text),
+                        _ => false,
+                    });
+                }
+                struct Cleanup(HWND);
+                impl Drop for Cleanup {
+                    fn drop(&mut self) {
+                        unsafe {
+                            if OpenClipboard(self.0) != 0 {
+                                if GetClipboardOwner() == self.0 {
+                                    EmptyClipboard();
+                                }
+                                CloseClipboard();
+                            }
+                        }
+                    }
+                }
+                let _cleanup = system.then_some(h).map(Cleanup);
+                assert!(
+                    Command::new(std::env::current_exe().unwrap())
+                        .args(["isolated_batch_paste", "--ignored", "--nocapture"])
+                        .creation_flags(0x08000000)
+                        .env("WOX_BATCH_READER", format!("{id}-{i}"))
+                        .status()
+                        .unwrap()
+                        .success()
+                )
+            }
+            for item in names {
+                for dir in [&base, &base.join("dest")] {
+                    assert_eq!(fs::read_to_string(dir.join(item)).unwrap(), item)
+                }
+            }
+            fs::remove_dir_all(base).unwrap()
+        }
+        DestroyWindow(h);
+    }
 }

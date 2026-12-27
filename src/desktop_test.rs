@@ -109,7 +109,11 @@ fn stability() {
                 let t = Instant::now();
                 SetWindowTextW(e, w!("ext:pdf"));
                 wait(h, false);
-                file = t.elapsed().as_micros().to_string();
+                let elapsed = t.elapsed().as_micros();
+                file = elapsed.to_string();
+                if n == 0 || elapsed > 80000 || bench::status().2 == 0 {
+                    crate::worker::lookup_trace::report()
+                }
                 if bench::status().2 == 0 {
                     let error = bench::file_error();
                     // Release the test window and writer before unwinding the UI thread.
@@ -554,7 +558,7 @@ fn preview_navigation() {
             SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW,
         );
         bench::enable(true);
-        SetWindowTextW(edit, w!(":file example"));
+        SetWindowTextW(edit, w!(":file in:\"C:\\Projects\\WoxRust\""));
         bench::preview_fixture();
         bench::press(h, VK_F3, false);
         let ready = || {
@@ -574,6 +578,24 @@ fn preview_navigation() {
         bench::press(h, VK_INSERT, false);
         ready();
         snapshot(h, "p23-code");
+        assert!(bench::scroll(true));
+        assert!(bench::scroll(false));
+        let original = colors();
+        COLORS.set(DARK);
+        snapshot(h, "p23-dark");
+        COLORS.set(Colors {
+            bg: 0,
+            input: 0,
+            text: 0xffffff,
+            side: 0,
+            selection: 0xffffff,
+            active: 0,
+            highlight: 0,
+            accent: 0xffffff,
+            ..DARK
+        });
+        snapshot(h, "p23-contrast");
+        COLORS.set(original);
         bench::press(h, VK_K, true);
         assert_eq!(bench::preview_status(), (false, 2, true));
         assert!(panel::back(h));
@@ -588,5 +610,70 @@ fn preview_navigation() {
         assert_eq!(bench::preview_status(), (false, 0, false));
         DestroyWindow(h);
         panel::shutdown();
+    }
+}
+
+#[test]
+#[ignore = "run alone for process resource sampling"]
+fn preview_stress() {
+    unsafe {
+        use windows_sys::Win32::System::{ProcessStatus::*, Threading::GetCurrentProcess};
+        let (h, edit) = create_window_class(w!("WoxRustPreviewStress"));
+        SetWindowPos(
+            h,
+            null_mut(),
+            -30000,
+            -30000,
+            800,
+            146,
+            SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW,
+        );
+        bench::enable(true);
+        SetWindowTextW(edit, w!(":file in:\"C:\\Projects\\WoxRust\""));
+        bench::preview_fixture();
+        bench::press(h, VK_F3, false);
+        let mut samples = vec![];
+        let proc = GetCurrentProcess();
+        for i in 0..160 {
+            let start = Instant::now();
+            while !bench::preview_status().0 {
+                assert!(start.elapsed() < Duration::from_secs(5));
+                std::thread::sleep(Duration::from_millis(4));
+            }
+            pump(h);
+            let mut m: PROCESS_MEMORY_COUNTERS_EX = zeroed();
+            m.cb = size_of_val(&m) as _;
+            assert_ne!(
+                K32GetProcessMemoryInfo(
+                    proc,
+                    (&mut m as *mut PROCESS_MEMORY_COUNTERS_EX).cast(),
+                    m.cb
+                ),
+                0
+            );
+            let mut handles = 0;
+            assert_ne!(GetProcessHandleCount(proc, &mut handles), 0);
+            samples.push([
+                m.PrivateUsage as i64,
+                handles as i64,
+                GetGuiResources(proc, 0) as i64,
+                GetGuiResources(proc, 1) as i64,
+            ]);
+            bench::press(h, if i % 8 < 4 { VK_DOWN } else { VK_UP }, false);
+        }
+        ShowWindow(h, SW_HIDE);
+        assert!(!bench::preview_status().0);
+        DestroyWindow(h);
+        panel::shutdown();
+        for (j, limit) in [4194304, 16, 16, 16].into_iter().enumerate() {
+            let mean = |n| samples[n..n + 32].iter().map(|s| s[j]).sum::<i64>() / 32;
+            println!(
+                "resource {j}: warm={} late={} peak={}",
+                mean(32),
+                mean(128),
+                samples.iter().map(|s| s[j]).max().unwrap()
+            );
+            assert!(mean(128) - mean(32) <= limit)
+        }
     }
 }

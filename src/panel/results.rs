@@ -146,6 +146,8 @@ impl Panel {
             rows
         } else if let Some(filter) = crate::core::arguments(q, ":clip") {
             self.clips.rows(filter, self.cfg.clips)
+        } else if let Some(term) = crate::core::arguments(q, ":saved") {
+            self.saved(term.trim())
         } else if q.eq_ignore_ascii_case("b") || q.starts_with("b ") || q.starts_with("B ") {
             self.saved(q[1..].trim())
         } else if crate::worker::navigation(&self.query.raw).is_some() {
