@@ -7,6 +7,7 @@ mod platform;
 mod plugins;
 mod program;
 mod providers;
+mod snippets;
 mod storage;
 mod switcher;
 mod text_tools;

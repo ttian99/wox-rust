@@ -442,6 +442,14 @@ fn launcher_render() {
 #[test]
 #[ignore = "requires a desktop foreground handshake"]
 fn paste_window_pair() {
+    test_pair(false)
+}
+#[test]
+#[ignore = "isolated cross-process EDIT without clipboard or foreground changes"]
+fn ordered_edit_pair() {
+    test_pair(true)
+}
+fn test_pair(direct: bool) {
     unsafe {
         let child = std::env::var("WOX_TEST_EDITOR").ok();
         let name = child
@@ -453,7 +461,7 @@ fn paste_window_pair() {
                 0,
                 w!("EDIT"),
                 wide.as_ptr(),
-                WS_VISIBLE | WS_OVERLAPPEDWINDOW | ES_MULTILINE as u32,
+                (if direct { 0 } else { WS_VISIBLE }) | WS_OVERLAPPEDWINDOW | ES_MULTILINE as u32,
                 -30000,
                 -30000,
                 500,
@@ -474,7 +482,15 @@ fn paste_window_pair() {
         }
         let (h, e) = create_window();
         let mut peer = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["paste_window_pair", "--ignored", "--nocapture"])
+            .args([
+                if direct {
+                    "ordered_edit_pair"
+                } else {
+                    "paste_window_pair"
+                },
+                "--ignored",
+                "--nocapture",
+            ])
             .env("WOX_TEST_EDITOR", &name)
             .spawn()
             .unwrap();
@@ -509,6 +525,22 @@ fn paste_window_pair() {
             }
         }
         let guard = Peer(editor);
+        if direct {
+            SendMessageW(h, WM_HOTKEY, 9, 0);
+            let sequence = bench::order_fixture(h);
+            assert!(replace_selection(editor, &sequence));
+            let mut text = [0u16; 64];
+            let n = SendMessageW(editor, WM_GETTEXT, 64, text.as_mut_ptr() as isize);
+            assert_eq!(
+                String::from_utf16_lossy(&text[..n as usize]),
+                "纯文本 🦀\r\n下一行"
+            );
+            drop(guard);
+            assert!(peer.wait().unwrap().success());
+            DestroyWindow(h);
+            panel::shutdown();
+            return;
+        }
         SetWindowPos(h, null_mut(), -30000, -30000, 800, 150, SWP_SHOWWINDOW);
         SetForegroundWindow(h);
         SetFocus(e);
@@ -535,7 +567,10 @@ fn paste_window_pair() {
         bench::paste_fixture(h);
         let mut text = [0u16; 64];
         let n = SendMessageW(editor, WM_GETTEXT, 64, text.as_mut_ptr() as isize);
-        assert_eq!(String::from_utf16_lossy(&text[..n as usize]), "纯文本 🦀");
+        assert_eq!(
+            String::from_utf16_lossy(&text[..n as usize]),
+            "纯文本 🦀\r\n下一行"
+        );
         println!("cross-process paste OK");
         drop(guard);
         assert!(peer.wait().unwrap().success());

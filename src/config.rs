@@ -38,6 +38,9 @@ pub struct Config {
     pub clips: bool,
     pub clip_key: bool,
     pub clip_store: bool,
+    pub clip_files: bool,
+    pub clip_images: bool,
+    pub image_mb: usize,
     pub plugins: String,
     pub plugin_hashes: BTreeMap<String, String>,
     pub aliases: String,
@@ -80,6 +83,9 @@ impl Default for Config {
             clips: false,
             clip_key: false,
             clip_store: false,
+            clip_files: false,
+            clip_images: false,
+            image_mb: 50,
             plugins: String::new(),
             plugin_hashes: BTreeMap::new(),
             aliases: String::new(),
@@ -179,6 +185,9 @@ impl Config {
         if self.clips && self.clip_key && hotkey(&self.hotkey) == hotkey("Ctrl+Alt+V") {
             return Err("剪贴板快捷键与唤起键冲突 / Shortcut conflict".into());
         }
+        if !(1..=200).contains(&self.image_mb) {
+            return Err("图片预算 1–200 MB / Image budget".into());
+        }
         if self.clip_minutes > 525600 {
             return Err("剪贴板过期时间 0–525600 分钟 / Invalid expiry".into());
         }
@@ -253,6 +262,8 @@ impl Config {
                 Self::read(&dir.join("settings.bak")).map(|mut backup| {
                     // Never silently re-enable clipboard capture from an older backup.
                     backup.clips = false;
+                    backup.clip_images = false;
+                    backup.clip_files = false;
                     backup.clip_store = false;
                     backup.clip_key = false;
                     backup.check_updates = false;

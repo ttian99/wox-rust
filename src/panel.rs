@@ -27,6 +27,8 @@ struct Panel {
     wheel_delta: i32,
     clips: crate::clips::History,
     clips_dirty: bool,
+    clips_paused: bool,
+    snippets: Option<crate::snippets::Book>,
     cfg: crate::config::Config,
     external: Vec<crate::tools::Row>,
     tools: Vec<Action>,
@@ -220,12 +222,22 @@ pub fn flush_clips() {
     });
 }
 pub fn clip_update(h: HWND) {
-    if PANEL.with_borrow(|p| p.cfg.clips) {
-        if let Some(text) =
-            crate::clips::current(h, &PANEL.with_borrow(|p| p.cfg.clip_exclude.clone()))
-        {
+    if PANEL.with_borrow(|p| p.cfg.clips && !p.clips_paused) {
+        if let Some(sample) = {
+            let (exclude, files, limit) = PANEL.with_borrow(|p| {
+                (
+                    p.cfg.clip_exclude.clone(),
+                    p.cfg.clip_files,
+                    p.cfg.image_mb * 1_000_000 * usize::from(p.cfg.clip_images),
+                )
+            });
+            crate::clips::current(h, &exclude, limit, files)
+        } {
             PANEL.with_borrow_mut(|p| {
-                p.clips.push_with_limit(text, p.cfg.clip_limit);
+                if p.clips_paused || !p.cfg.clips {
+                    return;
+                }
+                p.clips.capture(sample, &p.cfg);
                 // Bound the wait from the first copy even during a continuous burst.
                 if p.cfg.clip_store && !p.clips_dirty {
                     p.clips_dirty = true;
@@ -257,6 +269,9 @@ pub unsafe fn init(h: HWND) {
         } else {
             crate::config::Config::load(&dir)
         };
+        if !crate::safe_mode() {
+            p.snippets = crate::snippets::Book::load(&dir).ok();
+        }
         if p.cfg.clips && !p.clips.listen(h, true) {
             p.cfg.clips = false;
             p.error = "无法监听剪贴板".into();
@@ -1497,7 +1512,7 @@ fn open(app: &App) -> bool {
     }
 }
 mod actions;
-mod files;
+pub(crate) mod files;
 mod navigation;
 mod preview;
 mod results;
@@ -1765,6 +1780,29 @@ unsafe fn key_with_modifiers(h: HWND, key: u16, alt: bool, shift: bool, ctrl: bo
         }
         return true;
     }
+    if !alt
+        && !shift
+        && (key == VK_INSERT && !ctrl || key == VK_RETURN && ctrl)
+        && PANEL.with_borrow(|p| {
+            p.overlay.is_none() && crate::core::arguments(&p.query.raw, ":clip").is_some()
+        })
+    {
+        if ctrl {
+            if let Some(text) = PANEL.with_borrow(|p| p.clips.sequence()) {
+                execute(h, Some(Action::Paste(text)));
+                return true;
+            }
+        } else if let Some(Action::Text(text)) = PANEL.with_borrow(|p| p.action(p.selected)) {
+            PANEL.with_borrow_mut(|p| {
+                let pos = p.selected;
+                p.clips.toggle(text);
+                p.search();
+                p.navigate(pos as isize);
+            });
+            refresh(h);
+            return true;
+        }
+    }
     if !alt && !ctrl && key == VK_INSERT && PANEL.with_borrow_mut(|p| p.toggle_file(p.selected)) {
         refresh(h);
         return true;
@@ -1838,6 +1876,15 @@ unsafe fn key_with_modifiers(h: HWND, key: u16, alt: bool, shift: bool, ctrl: bo
         refresh(h);
         return true;
     }
+    if key == VK_RETURN
+        && ctrl
+        && !alt
+        && !shift
+        && let Some(Action::Snippet(name, _)) = PANEL.with_borrow(|p| p.action(p.selected))
+    {
+        execute(h, Some(Action::Snippet(name, true)));
+        return true;
+    }
     if (key == VK_RETURN && ctrl || key == VK_F3)
         && !alt
         && !shift
@@ -1890,7 +1937,7 @@ unsafe fn key_with_modifiers(h: HWND, key: u16, alt: bool, shift: bool, ctrl: bo
                 None
             }
         });
-        if let Some(Action::Text(s)) = clip {
+        if let Some(Action::Text(s) | Action::Media(s)) = clip {
             execute(h, Some(Action::ClipEdit(s, key == VK_DELETE)));
             return true;
         }
@@ -2205,6 +2252,7 @@ pub unsafe fn cancel(h: HWND) {
     PANEL.with_borrow_mut(|p| {
         p.preview.request(h, None);
         p.marked.clear();
+        p.clips.reset_sequence();
         p.deadline = None;
         p.pending = false;
         p.query.seq = p.query.seq.wrapping_add(1);
@@ -2300,6 +2348,7 @@ impl Index {
             .collect()
     }
 }
+pub(crate) use actions::save_snippet;
 fn failure() {
     PANEL.with_borrow_mut(|p| p.error = "操作失败，请检查路径".into())
 }
@@ -2402,44 +2451,61 @@ pub unsafe fn menu(h: HWND, mouse: Option<isize>) {
         if p.hits.is_empty() || !p.error.is_empty() {
             return p.tool_menu(n);
         }
+        if let Some(Action::Snippet(name, _)) = p.action(n) {
+            use crate::snippets::Op;
+            return Some(p.choice_menu(
+                OverlayKind::Standard,
+                vec![
+                    (
+                        "编辑 / Edit".into(),
+                        name.clone(),
+                        Action::Manage(Op::Edit(Some(name.clone()))),
+                    ),
+                    (
+                        "删除 / Delete".into(),
+                        name.clone(),
+                        Action::Manage(Op::Delete(name)),
+                    ),
+                ],
+            ));
+        }
         if crate::core::arguments(&p.query.raw, ":clip").is_some() {
-            let Action::Text(s) = p.action(n)? else {
+            let act = p.action(n)?;
+            let (Action::Text(s) | Action::Media(s)) = &act else {
                 return None;
             };
-            let label = if p.clips.starred(&s) {
-                "取消置顶 / Unpin"
-            } else {
-                "置顶 / Pin"
+            let mut choices = vec![];
+            let mut item = |title: &str, action| {
+                choices.push((title.to_owned(), "剪贴板 / Clipboard".into(), action))
             };
-            let entries = [
-                "复制 / Copy",
-                &format!("{label}    Ctrl+D"),
-                "删除 / Delete    Ctrl+Delete",
-                "纯文本粘贴 / Paste text    Ctrl+Enter",
-                "预览全文 / Preview    F3",
-            ]
-            .into_iter()
-            .map(|name| App {
-                name: name.into(),
-                id: "剪贴板 / Clipboard".into(),
-                source: Source::File,
-                alias: String::new(),
-            })
-            .collect();
-            return Some(Overlay {
-                kind: OverlayKind::Standard,
-                files: vec![],
-                raw: p.query.raw.clone(),
-                selected: String::new(),
-                entries,
-                actions: vec![
-                    Action::Text(s.clone()),
-                    Action::ClipEdit(s.clone(), false),
-                    Action::ClipEdit(s.clone(), true),
-                    Action::Paste(s.clone()),
-                    Action::Preview(s),
-                ],
-            });
+            item("复制 / Copy", act.clone());
+            item(
+                if p.clips.starred(s) {
+                    "取消置顶 / Unpin"
+                } else {
+                    "置顶 / Pin"
+                },
+                Action::ClipEdit(s.clone(), false),
+            );
+            item("删除 / Delete", Action::ClipEdit(s.clone(), true));
+            if matches!(act, Action::Text(_)) {
+                item("纯文本粘贴 / Paste text", Action::Paste(s.clone()));
+                item("预览全文 / Preview", Action::Preview(s.clone()));
+                for (name, value) in crate::clips::formats(s) {
+                    item(name, Action::Paste(value));
+                }
+            }
+            for (label, name) in [
+                ("工作 #work", "#work"),
+                ("个人 #personal", "#personal"),
+                ("代码 #code", "#code"),
+                ("取消分组 / Ungroup", ""),
+            ] {
+                if !name.is_empty() || p.clips.starred(s) {
+                    item(label, Action::ClipGroup(s.clone(), name));
+                }
+            }
+            return Some(p.choice_menu(OverlayKind::Standard, choices));
         }
         let Some(Action::Open(app)) = p.action(n) else {
             return p.tool_menu(n);
@@ -2915,6 +2981,15 @@ fn history_and_pin() {
             p.cfg.clips = true;
             p.clips.push("Hello\n世界".into());
         });
+        for (q, expected) in [(":clip /pause", true), (":clip /resume", false)] {
+            input(h, q);
+            let act = PANEL.with_borrow(|p| p.action(0));
+            execute(h, act);
+            PANEL.with_borrow(|p| assert_eq!(p.clips_paused, expected));
+        }
+        PANEL.with_borrow_mut(|p| p.snippets = Some(Default::default()));
+        input(h, ":snip ");
+        PANEL.with_borrow(|p| assert!(matches!(p.action(0), Some(Action::Manage(_)))));
         input(h, ":clip 世界 hello");
         menu(h, None);
         let preview = PANEL.with_borrow(|p| p.action(4));
@@ -3040,8 +3115,10 @@ pub unsafe fn apply(h: HWND, c: crate::config::Config, logging: bool) {
             }
         }
         if p.cfg.clips && !c.clips {
+            p.clips_paused = false;
             p.clips.listen(h, false);
         }
+        p.clips.adjust(&c);
         p.clips.trim(c.clip_limit);
         p.clips.expire(c.clip_minutes);
         crate::plugins::reload();
@@ -3113,11 +3190,22 @@ pub mod bench {
             p.clips.push("纯文本 🦀".into());
         });
     }
-    pub unsafe fn paste_fixture(h: HWND) {
+    pub unsafe fn order_fixture(h: HWND) -> String {
         let Some(Action::Text(text)) = PANEL.with_borrow(|p| p.action(p.selected)) else {
             panic!("expected selected clipboard item");
         };
-        super::execute(h, Some(Action::Paste(text)));
+        assert_eq!(text, "纯文本 🦀");
+        key_with_modifiers(h, VK_INSERT, false, false, false);
+        PANEL.with_borrow_mut(|p| {
+            p.clips.push("下一行".into());
+            p.search()
+        });
+        key_with_modifiers(h, VK_INSERT, false, false, false);
+        PANEL.with_borrow(|p| p.clips.sequence().unwrap())
+    }
+    pub unsafe fn paste_fixture(h: HWND) {
+        order_fixture(h);
+        key_with_modifiers(h, VK_RETURN, false, false, true);
     }
     pub fn fixture() {
         PANEL.with_borrow_mut(|p| {

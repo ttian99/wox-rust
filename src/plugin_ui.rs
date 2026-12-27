@@ -2,10 +2,14 @@ use super::*;
 use crate::plugins::package;
 use std::path::Path;
 
+enum Target {
+    Plugin(std::path::PathBuf),
+    Snippet(Option<crate::snippets::Item>),
+}
 struct Editor {
     title: &'static str,
     body: String,
-    file: Option<std::path::PathBuf>,
+    file: Option<Target>,
 }
 unsafe extern "system" fn dialog_proc(h: HWND, msg: u32, a: usize, b: isize) -> isize {
     match msg {
@@ -19,7 +23,12 @@ unsafe extern "system" fn dialog_proc(h: HWND, msg: u32, a: usize, b: isize) -> 
             let pad = scale(12);
             let button = scale(96);
             let row = r.bottom - scale(44);
-            let font = SendMessageW(GetDlgItem(GetWindow(h, GW_OWNER), 132), WM_GETFONT, 0, 0);
+            let font = if matches!(editor.file, Some(Target::Snippet(_))) {
+                use windows_sys::Win32::Graphics::Gdi::{DEFAULT_GUI_FONT, GetStockObject};
+                GetStockObject(DEFAULT_GUI_FONT) as isize
+            } else {
+                SendMessageW(GetDlgItem(GetWindow(h, GW_OWNER), 132), WM_GETFONT, 0, 0)
+            };
             let add = |id: usize, class, style, x, y, width, height, label: &str| {
                 let child = CreateWindowExW(
                     0,
@@ -59,6 +68,29 @@ unsafe extern "system" fn dialog_proc(h: HWND, msg: u32, a: usize, b: isize) -> 
             );
             SendMessageW(edit, 0xc5, 262144, 0);
             SetWindowTextW(edit, wide(&editor.body).as_ptr());
+            if let Some(Target::Snippet(old)) = &editor.file {
+                for (id, x, title, on) in [
+                    (11, 12, "代码 / Code", old.as_ref().is_some_and(|x| x.code)),
+                    (
+                        12,
+                        130,
+                        "私密 / Private",
+                        old.as_ref().is_none_or(|x| x.sensitive),
+                    ),
+                ] {
+                    let control = add(
+                        id,
+                        w!("BUTTON"),
+                        BS_AUTOCHECKBOX as _,
+                        scale(x),
+                        row,
+                        scale(116),
+                        scale(30),
+                        title,
+                    );
+                    SendMessageW(control, BM_SETCHECK, on as usize, 0);
+                }
+            }
             if editor.file.is_some() {
                 add(
                     1,
@@ -83,7 +115,9 @@ unsafe extern "system" fn dialog_proc(h: HWND, msg: u32, a: usize, b: isize) -> 
             );
             #[cfg(test)]
             if AUTO.get() {
-                if editor.file.is_some() {
+                if matches!(editor.file, Some(Target::Snippet(_))) {
+                    PostMessageW(h, WM_CLOSE, 0, 0);
+                } else if editor.file.is_some() {
                     SetWindowTextW(edit, w!("{\"prefix\":\"中文🦀\"}"));
                     PostMessageW(h, WM_COMMAND, 1, 0);
                 } else {
@@ -96,8 +130,22 @@ unsafe extern "system" fn dialog_proc(h: HWND, msg: u32, a: usize, b: isize) -> 
         WM_COMMAND if a & 65535 == 1 => {
             let editor = &*(GetWindowLongPtrW(h, GWLP_USERDATA) as *const Editor);
             if let Some(file) = &editor.file {
-                if let Err(e) = package::save_config(file, &text(h, 10)) {
-                    MessageBoxW(h, wide(&e).as_ptr(), w!("JSON"), MB_ICONWARNING);
+                let result = match file {
+                    Target::Plugin(path) => package::save_config(path, &text(h, 10)),
+                    Target::Snippet(old) => crate::panel::save_snippet(
+                        old.as_ref(),
+                        &text(h, 10),
+                        checked(h, 11),
+                        checked(h, 12),
+                    ),
+                };
+                if let Err(e) = result {
+                    MessageBoxW(
+                        h,
+                        wide(&e).as_ptr(),
+                        w!("保存失败 / Save failed"),
+                        MB_ICONWARNING,
+                    );
                     return 1;
                 }
             }
@@ -131,7 +179,7 @@ unsafe fn show(h: HWND, editor: Editor) -> Result<(), String> {
         &editor as *const _ as isize,
     );
     if rc < 0 {
-        return Err("无法打开插件窗口".into());
+        return Err("无法打开编辑窗口".into());
     }
     Ok(())
 }
@@ -146,7 +194,7 @@ pub(super) unsafe fn config(h: HWND) -> Result<(), String> {
         Editor {
             title: "插件配置 / config.json · JSON ≤ 16 KiB",
             body,
-            file: Some(config),
+            file: Some(Target::Plugin(config)),
         },
     )
 }
@@ -250,16 +298,38 @@ fn editor_roundtrip() {
                 Editor {
                     title: "test",
                     body: "{}".into(),
-                    file: path,
+                    file: path.map(Target::Plugin),
                 },
             )
             .unwrap();
         }
     }
+    unsafe { snippet(null_mut(), None).unwrap() };
     AUTO.set(false);
     assert_eq!(
         package::config_body(&file).unwrap(),
         r#"{"prefix":"中文🦀"}"#
     );
     std::fs::remove_file(file).unwrap();
+}
+
+pub(crate) unsafe fn snippet(h: HWND, old: Option<crate::snippets::Item>) -> Result<(), String> {
+    let body = old
+        .as_ref()
+        .map(|v| {
+            format!(
+                "{}\r\n{}",
+                v.name,
+                v.body.replace("\r\n", "\n").replace('\n', "\r\n")
+            )
+        })
+        .unwrap_or_default();
+    show(
+        h,
+        Editor {
+            title: "首行名称，下方正文 · {{date}} {{time}} {{clipboard}} · 私密不导出",
+            body,
+            file: Some(Target::Snippet(old)),
+        },
+    )
 }

@@ -272,6 +272,18 @@ fn assert_clipboard_fallback_allowed() {
         "unexpected clipboard fallback"
     );
 }
+unsafe fn replace_selection(edit: HWND, text: &str) -> bool {
+    let wide: Vec<_> = text.encode_utf16().chain([0]).collect();
+    SendMessageTimeoutW(
+        edit,
+        0xc2,
+        1,
+        wide.as_ptr() as isize,
+        SMTO_ABORTIFHUNG,
+        1000,
+        null_mut(),
+    ) != 0
+}
 pub unsafe fn paste_text(h: HWND, target: HWND, text: &str) -> bool {
     ShowWindow(h, SW_HIDE);
     let activated = SetForegroundWindow(target);
@@ -299,17 +311,7 @@ pub unsafe fn paste_text(h: HWND, target: HWND, text: &str) -> bool {
         let mut class = [0u16; 32];
         let n = GetClassNameW(info.hwndFocus, class.as_mut_ptr(), 32);
         if String::from_utf16_lossy(&class[..n as usize]).eq_ignore_ascii_case("edit") {
-            let wide: Vec<_> = text.encode_utf16().chain([0]).collect();
-            return GetForegroundWindow() == target
-                && SendMessageTimeoutW(
-                    info.hwndFocus,
-                    0xc2, // EM_REPLACESEL
-                    1,
-                    wide.as_ptr() as isize,
-                    SMTO_ABORTIFHUNG,
-                    1000,
-                    null_mut(),
-                ) != 0;
+            return GetForegroundWindow() == target && replace_selection(info.hwndFocus, text);
         }
     }
     #[cfg(test)]

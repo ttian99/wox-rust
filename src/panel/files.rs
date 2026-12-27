@@ -85,7 +85,7 @@ impl Panel {
         )
     }
 }
-pub(super) fn drop_bytes(paths: &[String]) -> Option<Vec<u8>> {
+pub(crate) fn drop_bytes(paths: &[String]) -> Option<Vec<u8>> {
     if paths.is_empty() || paths.len() > 64 {
         return None;
     }

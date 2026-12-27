@@ -84,6 +84,9 @@ impl Panel {
             self.save_clips();
         }
         let q = self.query.raw.trim();
+        if crate::core::arguments(q, ":clip").is_none() {
+            self.clips.reset_sequence()
+        }
         let app_scope = crate::core::arguments(q, ":app").map(str::trim);
         let rows = if app_scope.is_some() {
             vec![]
@@ -144,8 +147,43 @@ impl Panel {
                 ));
             }
             rows
+        } else if let Some(term) = crate::core::arguments(q, ":snip") {
+            self.snippets.as_ref().map_or_else(
+                || {
+                    vec![(
+                        "片段不可用 / Unavailable".into(),
+                        "安全模式或解密失败".into(),
+                        Action::Ignore,
+                    )]
+                },
+                |b| b.rows(term),
+            )
         } else if let Some(filter) = crate::core::arguments(q, ":clip") {
-            self.clips.rows(filter, self.cfg.clips)
+            match filter.trim() {
+                "/stats" if self.cfg.clips => self.clips.stats(&self.cfg),
+                "/pause" | "/resume" if self.cfg.clips => {
+                    let pause = filter.trim() == "/pause";
+                    vec![(
+                        if pause {
+                            "暂停记录 / Pause"
+                        } else {
+                            "恢复记录 / Resume"
+                        }
+                        .into(),
+                        "仅本次运行，保留已有记录".into(),
+                        Action::ClipPause(pause),
+                    )]
+                }
+                _ => {
+                    let mut rows = self.clips.rows(filter, self.cfg.clips);
+                    if self.clips_paused {
+                        for (_, hint, _) in &mut rows {
+                            hint.insert_str(0, "已暂停 · :clip /resume · ")
+                        }
+                    }
+                    rows
+                }
+            }
         } else if let Some(term) = crate::core::arguments(q, ":saved") {
             self.saved(term.trim())
         } else if q.eq_ignore_ascii_case("b") || q.starts_with("b ") || q.starts_with("B ") {

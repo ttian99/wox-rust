@@ -161,6 +161,70 @@ pub(super) unsafe fn execute(h: HWND, a: Option<Action>) {
                 failure()
             }
         }
+        Some(Action::Manage(op)) => {
+            back(h);
+            match manage(h, op) {
+                Ok(()) => input(h, ":snip "),
+                Err(e) => PANEL.with_borrow_mut(|p| p.error = e),
+            }
+        }
+        Some(Action::Snippet(name, paste)) => {
+            let item = PANEL.with_borrow(|p| p.snippets.as_ref()?.get(&name));
+            let exclude = appearance(|cfg| cfg.clip_exclude.clone());
+            if let Some(body) = item.and_then(|item| item.render(&exclude)) {
+                execute(
+                    h,
+                    Some(if paste {
+                        Action::Paste(body)
+                    } else {
+                        Action::Text(body)
+                    }),
+                )
+            } else {
+                PANEL.with_borrow_mut(|p| p.error = "变量不可用或内容过长 / Cannot expand".into())
+            }
+        }
+        Some(Action::ClipClear(kind)) => {
+            if MessageBoxW(
+                h,
+                w!("清除此类别的历史（含置顶项）？ / Clear category including pins?"),
+                w!("清理 / Clear"),
+                MB_YESNO | MB_DEFBUTTON2,
+            ) == IDYES
+            {
+                PANEL.with_borrow_mut(|p| {
+                    p.clips.clear_kind(kind);
+                    p.search();
+                    p.save_clips();
+                })
+            }
+        }
+        Some(Action::ClipPause(pause)) => {
+            PANEL.with_borrow_mut(|p| p.clips_paused = pause);
+            input(h, ":clip ");
+        }
+        Some(Action::ClipGroup(key, name)) => {
+            let ok = PANEL.with_borrow_mut(|p| {
+                let ok = p.clips.group(&key, name, p.cfg.clip_limit);
+                if ok {
+                    p.save_clips()
+                }
+                ok
+            });
+            back(h);
+            if !ok {
+                failure()
+            }
+        }
+        Some(Action::Media(key)) => {
+            let item = PANEL.with_borrow(|p| p.clips.media(&key));
+            if item.is_some_and(|(fmt, data)| set_clipboard(h, fmt, &data)) {
+                back(h);
+                ShowWindow(h, SW_HIDE);
+            } else {
+                failure()
+            }
+        }
         Some(Action::ClipEdit(text, remove)) => {
             let pos = PANEL.with_borrow(|p| p.selected);
             let ok = PANEL.with_borrow_mut(|p| {
@@ -292,4 +356,78 @@ pub(super) unsafe fn execute(h: HWND, a: Option<Action>) {
         None => (),
     }
     refresh(h)
+}
+
+fn change_book(
+    change: impl FnOnce(&mut crate::snippets::Book) -> Result<(), String>,
+) -> Result<(), String> {
+    let mut next = PANEL
+        .with_borrow(|p| p.snippets.clone())
+        .ok_or("片段不可用")?;
+    change(&mut next)?;
+    next.persist(&crate::worker::home())
+        .map_err(|_| "片段加密保存失败")?;
+    PANEL.with_borrow_mut(|p| p.snippets = Some(next));
+    Ok(())
+}
+pub(crate) fn save_snippet(
+    old: Option<&crate::snippets::Item>,
+    raw: &str,
+    code: bool,
+    sensitive: bool,
+) -> Result<(), String> {
+    let (name, body) = raw
+        .split_once('\n')
+        .ok_or("首行填写名称，第二行开始填写正文")?;
+    change_book(|b| {
+        b.update(
+            old.map(|x| x.name.as_str()),
+            Some(crate::snippets::Item {
+                name: name.trim().into(),
+                body: body.into(),
+                code,
+                sensitive,
+            }),
+        )
+    })
+}
+unsafe fn manage(h: HWND, op: crate::snippets::Op) -> Result<(), String> {
+    use crate::snippets::Op;
+    match op {
+        Op::Edit(name) => crate::settings::plugin_ui::snippet(
+            h,
+            name.and_then(|s| PANEL.with_borrow(|p| p.snippets.as_ref()?.get(&s))),
+        )?,
+        Op::Delete(name) => {
+            if MessageBoxW(
+                h,
+                w!("确认删除此片段？"),
+                w!("删除 / Delete"),
+                MB_YESNO | MB_DEFBUTTON2,
+            ) == IDYES
+            {
+                change_book(|b| b.update(Some(&name), None))?
+            }
+        }
+        Op::Import => {
+            if let Some(path) = crate::settings::choose(h, false)? {
+                change_book(|b| b.import(std::path::Path::new(&path)))?
+            }
+        }
+        Op::Export => {
+            if let Some(dir) = crate::settings::choose(h, true)? {
+                let path = PANEL
+                    .with_borrow(|p| p.snippets.as_ref()?.export(std::path::Path::new(&dir)).ok())
+                    .ok_or("导出失败")?;
+                let wide: Vec<u16> = path
+                    .as_os_str()
+                    .to_string_lossy()
+                    .encode_utf16()
+                    .chain([0])
+                    .collect();
+                MessageBoxW(h, wide.as_ptr(), w!("已导出非私密片段 / Exported"), MB_OK);
+            }
+        }
+    }
+    Ok(())
 }

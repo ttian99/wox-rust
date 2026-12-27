@@ -1,6 +1,6 @@
 #![allow(unsafe_op_in_unsafe_fn)]
 #[path = "plugin_ui.rs"]
-mod plugin_ui;
+pub(crate) mod plugin_ui;
 #[path = "settings_view.rs"]
 mod view;
 use crate::{
@@ -102,7 +102,8 @@ const PAGES: [&[i32]; 9] = [
         130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 232, 250, 251, 252, 253,
     ],
     &[
-        23, 50, 150, 151, 208, 209, 210, 211, 233, 234, 240, 241, 242, 243, 244, 245,
+        23, 50, 150, 151, 208, 209, 210, 211, 233, 234, 240, 241, 242, 243, 244, 245, 246, 247,
+        248, 249,
     ],
     &[3, 51, 52, 53, 152, 153, 212, 213, 214, 235, 236, 260, 261],
 ];
@@ -135,7 +136,7 @@ unsafe fn page(h: HWND, id: usize) {
         }
     }
 }
-unsafe fn choose(h: HWND, folder: bool) -> Result<Option<String>, String> {
+pub(crate) unsafe fn choose(h: HWND, folder: bool) -> Result<Option<String>, String> {
     use windows::Win32::{System::Com::*, UI::Shell::*};
     let dialog: IFileOpenDialog =
         CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).map_err(|e| e.to_string())?;
@@ -906,6 +907,9 @@ unsafe fn read(h: HWND) -> Result<Config, String> {
         calculator: checked(h, 28),
         links: checked(h, 29),
         clips: checked(h, 50),
+        clip_files: checked(h, 249) && checked(h, 50),
+        clip_images: checked(h, 246) && checked(h, 50),
+        image_mb: text(h, 248).parse().unwrap_or_default(),
         clip_key: checked(h, 240),
         clip_store: checked(h, 245) && checked(h, 50),
         check_updates: checked(h, 261),
@@ -1872,7 +1876,7 @@ pub unsafe fn show(owner: HWND) {
         let (x, y, width) = match i {
             1 => (312, 276, 260),
             2 => (24, 316, 260),
-            3 => (24, 130, 572),
+            3 => (24, 116, 572),
             _ => (
                 24 + ((i as i32 - 4) % 2) * 288,
                 112 + (i as i32 - 4) / 2 * 64,
@@ -2662,12 +2666,45 @@ pub unsafe fn show(owner: HWND) {
     caption(
         151,
         label(
-            "默认仅内存保存。关闭历史会删除全部记录，置顶项不过期。",
-            "Memory only by default. Off clears all. Pins never expire.",
+            "关闭历史删除全部记录，置顶不过期",
+            "Off clears history. Pins do not expire.",
         ),
         24,
-        230,
-        560,
+        150,
+        570,
+    );
+    add(
+        246,
+        "BUTTON",
+        label("图片 (仅内存)", "Images (RAM)"),
+        24,
+        226,
+        160,
+        30,
+        3,
+    );
+    check(h, 246, c.clip_images);
+    add(
+        249,
+        "BUTTON",
+        label("文件 (仅内存)", "Files (RAM)"),
+        190,
+        226,
+        168,
+        30,
+        3,
+    );
+    check(h, 249, c.clip_files);
+    caption(247, label("图片上限 MB", "Image MB"), 366, 230, 135);
+    add(
+        248,
+        "EDIT",
+        &c.image_mb.to_string(),
+        505,
+        226,
+        90,
+        28,
+        WS_BORDER | 8192,
     );
     caption(
         152,
@@ -2939,10 +2976,19 @@ fn preferences_roundtrip() {
         check(h, 50, true);
         check(h, 240, true);
         check(h, 245, true);
+        check(h, 246, true);
+        check(h, 249, true);
+        SetDlgItemTextW(h, 248, w!("20"));
         SetDlgItemTextW(h, 242, w!("30"));
         SetDlgItemTextW(h, 244, w!("vault.exe"));
         let clip = read(h).unwrap();
-        assert!(clip.clips && clip.clip_key && clip.clip_store);
+        assert!(
+            clip.clips && clip.clip_key && clip.clip_store && clip.clip_images && clip.clip_files
+        );
+        assert_eq!(clip.image_mb, 20);
+        check(h, 246, false);
+        check(h, 249, false);
+        SetDlgItemTextW(h, 248, w!("50"));
         assert_eq!(clip.clip_minutes, 30);
         assert_eq!(clip.clip_exclude, "vault.exe");
         check(h, 50, false);

@@ -6,9 +6,21 @@ use windows_sys::{
     },
     core::w,
 };
-#[derive(Default, serde::Serialize, serde::Deserialize)]
+mod media;
+pub use media::Sample;
+#[derive(Default, serde::Deserialize)]
 // The first starred entries are kept when ordinary entries age out.
-pub struct History(Vec<String>, usize, Vec<u64>);
+pub struct History {
+    entries: Vec<String>,
+    pinned: usize,
+    times: Vec<u64>,
+    #[serde(skip)]
+    cache: media::Cache,
+    #[serde(default)]
+    groups: std::collections::BTreeMap<String, String>,
+    #[serde(skip)]
+    queue: Vec<String>,
+}
 fn now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -31,71 +43,115 @@ impl History {
         self.push_with_limit(s, 30);
     }
     pub fn trim(&mut self, limit: usize) {
-        self.0.truncate(limit);
-        self.2.truncate(limit);
-        self.1 = self.1.min(self.0.len()).min(limit.saturating_sub(1));
+        self.entries.truncate(limit);
+        self.times.truncate(limit);
+        self.pinned = self
+            .pinned
+            .min(self.entries.len())
+            .min(limit.saturating_sub(1));
+        self.prune();
     }
     pub fn push_with_limit(&mut self, s: String, limit: usize) {
-        if s.trim().is_empty() || s.encode_utf16().count() > 4096 {
+        if s.trim().is_empty() || s.encode_utf16().take(4097).count() > 4096 {
             return;
         }
         let normalized = s.replace("\r\n", "\n");
-        if let Some(i) = self.0.iter().position(|x| {
-            x == &normalized || (x.contains("\r\n") && x.replace("\r\n", "\n") == normalized)
+        if let Some(i) = self.entries.iter().position(|x| {
+            x == &normalized
+                || (normalized.contains('\n')
+                    && x.contains("\r\n")
+                    && x.replace("\r\n", "\n") == normalized)
         }) {
-            if i < self.1 {
-                self.2[i] = now();
-                self.0[i] = s;
+            if let Some(queued) = self.queue.iter_mut().find(|key| **key == self.entries[i]) {
+                queued.clone_from(&s)
+            }
+            if i < self.pinned {
+                self.times[i] = now();
+                if let Some(group) = self.groups.remove(&self.entries[i]) {
+                    self.groups.insert(s.clone(), group);
+                }
+                self.entries[i] = s;
                 return;
             }
-            self.0.remove(i);
-            self.2.remove(i);
+            self.entries.remove(i);
+            self.times.remove(i);
         }
-        self.2.insert(self.1, now());
-        self.0.insert(self.1, s);
+        self.times.insert(self.pinned, now());
+        self.entries.insert(self.pinned, s);
         self.trim(limit);
     }
     pub fn starred(&self, s: &str) -> bool {
-        self.0[..self.1].iter().any(|x| x == s)
+        self.entries[..self.pinned].iter().any(|x| x == s)
     }
     pub fn edit(&mut self, text: &str, remove: bool, limit: usize) -> bool {
-        let Some(i) = self.0.iter().position(|s| s == text) else {
+        let Some(i) = self.entries.iter().position(|s| s == text) else {
             return false;
         };
-        let was = i < self.1;
-        if !remove && !was && self.1 >= limit.saturating_sub(1) {
+        let was = i < self.pinned;
+        if !remove && !was && self.pinned >= limit.saturating_sub(1) {
             return false;
         }
-        let value = self.0.remove(i);
-        let stamp = self.2.remove(i);
+        let value = self.entries.remove(i);
+        let stamp = self.times.remove(i);
         if was {
-            self.1 -= 1
+            self.groups.remove(text);
+            self.pinned -= 1
         }
         if !remove {
             if was {
-                self.2.insert(self.1, stamp);
-                self.0.insert(self.1, value)
+                self.times.insert(self.pinned, stamp);
+                self.entries.insert(self.pinned, value)
             } else {
-                self.2.insert(0, stamp);
-                self.0.insert(0, value);
-                self.1 += 1
+                self.times.insert(0, stamp);
+                self.entries.insert(0, value);
+                self.pinned += 1
             }
         }
+        self.prune();
         true
     }
     pub fn expire(&mut self, minutes: u32) -> bool {
         if minutes == 0 {
             return false;
         }
-        let before = self.0.len();
+        let before = self.entries.len();
         let at = now();
-        for i in (self.1..before).rev() {
-            if at.saturating_sub(self.2[i]) >= u64::from(minutes) * 60 {
-                self.0.remove(i);
-                self.2.remove(i);
+        for i in (self.pinned..before).rev() {
+            if at.saturating_sub(self.times[i]) >= u64::from(minutes) * 60 {
+                self.entries.remove(i);
+                self.times.remove(i);
             }
         }
-        before != self.0.len()
+        if before != self.entries.len() {
+            self.prune();
+            true
+        } else {
+            false
+        }
+    }
+    pub fn toggle(&mut self, text: String) {
+        if let Some(i) = self.queue.iter().position(|v| v == &text) {
+            self.queue.remove(i);
+        } else if self.entries.contains(&text) && !self.cache.items.contains_key(&text) {
+            self.queue.push(text)
+        }
+    }
+    pub fn sequence(&self) -> Option<String> {
+        (!self.queue.is_empty()).then(|| self.queue.join("\r\n"))
+    }
+    pub fn reset_sequence(&mut self) {
+        self.queue.clear()
+    }
+    pub fn group(&mut self, key: &str, name: &str, limit: usize) -> bool {
+        if !self.starred(key) && !self.edit(key, false, limit) {
+            return false;
+        }
+        if name.is_empty() {
+            self.groups.remove(key);
+        } else {
+            self.groups.insert(key.into(), name.into());
+        }
+        true
     }
     pub fn rows(&self, q: &str, enabled: bool) -> Vec<Row> {
         let term = q.trim().to_lowercase();
@@ -103,30 +159,63 @@ impl History {
             .strip_prefix('*')
             .map_or((false, term.as_str()), |s| (true, s.trim()));
         let words: Vec<_> = term.split_whitespace().collect();
-        let rows: Vec<_> = self
-            .0
-            .iter()
-            .take(if only{self.1}else{self.0.len()}).filter(|s|{let lower=s.to_lowercase();words.iter().all(|w|lower.contains(w))})
-            .map(|s| {
+        let mut rows = Vec::new();
+        for s in self.entries.iter().take(if only {
+            self.pinned
+        } else {
+            self.entries.len()
+        }) {
+            let lower = s.to_lowercase();
+            let media = self.cache.items.get(s);
+            let group = self.groups.get(s);
+            let matches = words.iter().all(|w| match *w {
+                "#image" => matches!(media, Some((8, _))),
+                "#file" => matches!(media, Some((15, _))),
+                "#text" => media.is_none(),
+                "#link" => {
+                    lower.trim_start().starts_with("http://")
+                        || lower.trim_start().starts_with("https://")
+                }
+                "#work" | "#personal" | "#code" => group.is_some_and(|g| g == w),
+                _ => lower.contains(w),
+            });
+            if !matches {
+                continue;
+            }
+            let mut title = String::new();
+            if let Some(i) = self.queue.iter().position(|x| x == s) {
+                title.push_str(&format!("[{}] ", i + 1))
+            }
+            if self.starred(s) {
+                title.push_str("★ ")
+            }
+            if let Some(name) = group {
+                title.push_str(name);
+                title.push(' ')
+            }
+            title.push_str(&s.trim_start_matches('\0').replace(['\r', '\n', '\t'], " "));
+            let (hint, action) = if media.is_some() {
                 (
-                    format!("{}{}",if self.starred(s){"★ "}else{""},s.replace(['\r','\n','\t']," ")),
-                    format!(
-                        "{}Enter 复制  ·  Ctrl+Enter 粘贴  ·  F3 预览  ·  Ctrl+D 置顶  ·  Ctrl+Del 删除  ·  F8 清空",
-                        if self.starred(s) { "★  " } else { "" }
-                    ),
+                    "Enter 复制原格式 · Ctrl+D 置顶 · Ctrl+Del 删除 · 仅内存",
+                    Action::Media(s.clone()),
+                )
+            } else {
+                (
+                    "Enter 复制 · Ctrl+Enter 粘贴 · Insert 排序 · Ctrl+D 置顶 · Ctrl+Del 删除 · F8 清空",
                     Action::Text(s.clone()),
                 )
-            })
-            .collect();
+            };
+            rows.push((title, hint.into(), action))
+        }
         if !enabled || rows.is_empty() {
             return vec![(
                 if enabled {
-                    "无匹配文本 / No matches"
+                    "无匹配记录 / No matches"
                 } else {
                     "剪贴板历史已关闭 / Disabled"
                 }
                 .into(),
-                "设置 → 隐私与历史 / Settings → Privacy".into(),
+                "设置 → 隐私与历史 · #text #link #image #file".into(),
                 Action::Ignore,
             )];
         }
@@ -155,13 +244,13 @@ fn owner_path() -> Option<String> {
         crate::platform::process_path(pid)
     }
 }
-pub fn current(h: HWND, exclude: &str) -> Option<String> {
+pub fn current(h: HWND, exclude: &str, budget: usize, files: bool) -> Option<Sample> {
     unsafe {
-        if IsClipboardFormatAvailable(13) == 0 || OpenClipboard(h) == 0 {
+        if OpenClipboard(h) == 0 {
             return None;
         }
         let read = || {
-            if GetClipboardOwner() == h
+            if (!h.is_null() && GetClipboardOwner() == h)
                 || (!exclude.is_empty() && blocked(exclude, owner_path().as_deref()))
             {
                 return None;
@@ -171,9 +260,23 @@ pub fn current(h: HWND, exclude: &str) -> Option<String> {
                 w!("CanIncludeInClipboardHistory"),
                 w!("Clipboard Viewer Ignore"),
             ] {
-                if IsClipboardFormatAvailable(RegisterClipboardFormatW(name)) != 0 {
+                let format = RegisterClipboardFormatW(name);
+                if format == 0 || IsClipboardFormatAvailable(format) != 0 {
                     return None;
                 }
+            }
+            if IsClipboardFormatAvailable(15) != 0 {
+                return if files {
+                    media::files(GetClipboardData(15))
+                } else {
+                    None
+                };
+            }
+            if budget > 0 && IsClipboardFormatAvailable(8) != 0 {
+                return media::image(GetClipboardData(8), budget);
+            }
+            if IsClipboardFormatAvailable(13) == 0 {
+                return None;
             }
             let mem = GetClipboardData(13);
             if mem.is_null() {
@@ -190,7 +293,7 @@ pub fn current(h: HWND, exclude: &str) -> Option<String> {
                 .position(|&x| x == 0)
                 .and_then(|end| String::from_utf16(&data[..end]).ok());
             GlobalUnlock(mem);
-            text
+            text.map(Sample::Text)
         };
         let result = read();
         CloseClipboard();
@@ -202,7 +305,7 @@ fn dedup() {
     let mut c = History::default();
     c.push("hello\r\n世界".into());
     c.push("hello\n世界".into());
-    assert_eq!(c.0.len(), 1);
+    assert_eq!(c.entries.len(), 1);
     assert!(c.edit("hello\n世界", false, 30));
     c.push("hello\r\n世界".into());
     assert!(c.starred("hello\r\n世界"));
@@ -216,8 +319,8 @@ fn clips() {
     }
     c.push("Text 33".into());
     c.push("X".repeat(4097));
-    assert_eq!(c.0.len(), 30);
-    assert_eq!(c.0[0], "Text 33");
+    assert_eq!(c.entries.len(), 30);
+    assert_eq!(c.entries[0], "Text 33");
     assert_eq!(c.rows("text 3", true).len(), 7);
     assert_eq!(c.rows("33 TEXT", true).len(), 1);
     assert!(matches!(c.rows("", false)[0].2, Action::Ignore));
@@ -229,18 +332,18 @@ fn clips() {
     assert!(matches!(c.rows("*", true)[0].2, Action::Text(_)));
     assert!(c.edit("Text 33", true, 30));
     assert!(!c.starred("Text 33"));
-    assert_eq!(c.0.len(), 29);
+    assert_eq!(c.entries.len(), 29);
     c.trim(2);
-    assert_eq!(c.0.len(), 2);
+    assert_eq!(c.entries.len(), 2);
     c.push_with_limit("first".into(), 2);
     assert!(c.edit("first", false, 2));
     c.push_with_limit("second".into(), 2);
     assert!(!c.edit("second", false, 2));
-    assert_eq!(c.0.len(), 2);
+    assert_eq!(c.entries.len(), 2);
 }
 
 // DPAPI binds data to the current Windows account. Never stage plaintext on disk.
-fn crypt(bytes: &[u8], protect: bool) -> std::io::Result<Vec<u8>> {
+pub(crate) fn crypt(bytes: &[u8], protect: bool) -> std::io::Result<Vec<u8>> {
     use std::ptr::{null, null_mut};
     use windows_sys::Win32::{Foundation::LocalFree, Security::Cryptography::*};
     let input = CRYPT_INTEGER_BLOB {
@@ -287,15 +390,19 @@ impl History {
         if !path.try_exists()? {
             return Ok(Self::default());
         }
-        if path.metadata()?.len() > 4 * 1024 * 1024 {
+        // At most 100 entries plus their group keys, including JSON escaping.
+        if path.metadata()?.len() > 5 * 1024 * 1024 {
             return Err(std::io::ErrorKind::InvalidData.into());
         }
         let history: Self = serde_json::from_slice(&crypt(&std::fs::read(path)?, false)?)?;
-        if history.0.len() != history.2.len()
-            || history.1 > history.0.len()
-            || history.0.len() > 100
+        if history.entries.len() != history.times.len()
+            || history.pinned > history.entries.len()
+            || history.groups.iter().any(|(k, v)| {
+                !history.starred(k) || !matches!(v.as_str(), "#work" | "#personal" | "#code")
+            })
+            || history.entries.len() > 100
             || history
-                .0
+                .entries
                 .iter()
                 .any(|x| x.contains('\0') || x.encode_utf16().count() > 4096)
         {
@@ -309,13 +416,27 @@ impl History {
         if tmp.try_exists()? {
             std::fs::remove_file(&tmp)?;
         }
-        if self.0.is_empty() {
+        let mut disk = Self::default();
+        for (i, key) in self.entries.iter().enumerate() {
+            if !self.cache.items.contains_key(key) {
+                if let Some(g) = self.groups.get(key) {
+                    disk.groups.insert(key.clone(), g.clone());
+                }
+                disk.entries.push(key.clone());
+                disk.times.push(self.times[i]);
+                disk.pinned += usize::from(i < self.pinned)
+            }
+        }
+        if disk.entries.is_empty() {
             if path.try_exists()? {
                 std::fs::remove_file(path)?;
             }
             return Ok(());
         }
-        let encrypted = crypt(&serde_json::to_vec(self)?, true)?;
+        let encrypted = crypt(
+            &serde_json::to_vec(&(disk.entries, disk.pinned, disk.times, disk.groups))?,
+            true,
+        )?;
         std::fs::write(&tmp, encrypted)?;
         std::fs::rename(tmp, path)
     }
@@ -327,16 +448,18 @@ fn encrypted_roundtrip() {
     let mut c = History::default();
     c.push("private sample".into());
     c.edit("private sample", false, 30);
+    assert!(c.group("private sample", "#work", 30));
     c.push("old".into());
-    c.2.fill(0);
+    c.times.fill(0);
     c.store(&dir).unwrap();
     let path = dir.join("clips.dpapi");
     let bytes = std::fs::read(&path).unwrap();
     assert!(!bytes.windows(7).any(|x| x == b"private"));
     let mut restored = History::load(&dir).unwrap();
     assert!(restored.expire(1));
+    assert!(matches!(restored.rows("#work", true)[0].2, Action::Text(_)));
     assert!(restored.starred("private sample"));
-    assert_eq!(restored.0.len(), 1);
+    assert_eq!(restored.entries.len(), 1);
     std::fs::write(&path, b"invalid").unwrap();
     assert!(History::load(&dir).is_err());
     History::default().store(&dir).unwrap();
@@ -396,13 +519,13 @@ fn encrypted_burst() {
         if i % 50 == 49 {
             history.store(&dir).unwrap();
             let saved = History::load(&dir).unwrap();
-            assert_eq!(saved.0, history.0);
-            assert_eq!(saved.2, history.2);
+            assert_eq!(saved.entries, history.entries);
+            assert_eq!(saved.times, history.times);
             assert!(saved.starred("pinned"));
         }
     }
-    assert_eq!(history.0.len(), 100);
-    assert!(history.0[1].starts_with("fixture-4999 "));
+    assert_eq!(history.entries.len(), 100);
+    assert!(history.entries[1].starts_with("fixture-4999 "));
     History::default().store(&dir).unwrap();
     std::fs::remove_dir(dir).unwrap();
     println!(
@@ -415,15 +538,86 @@ fn encrypted_burst() {
 fn expiry_and_exclusion() {
     let mut c = History::default();
     c.push("old".into());
-    c.2.fill(0);
+    c.times.fill(0);
     c.push("new".into());
     assert!(!c.expire(0));
     assert!(c.expire(1));
-    assert_eq!(c.0, ["new"]);
+    assert_eq!(c.entries, ["new"]);
     assert!(!blocked("", None));
     assert!(blocked(
         "editor.exe；vault.exe",
         Some(r"C:\Tools\Vault.exe")
     ));
     assert!(blocked("editor.exe", None));
+}
+#[test]
+fn classify() {
+    let mut h = History::default();
+    h.push("Hello".into());
+    h.push("https://example.org".into());
+    assert_eq!(h.rows("#text", true).len(), 2);
+    assert!(matches!(&h.rows("#link",true)[0].2,Action::Text(s) if s.starts_with("https")));
+    assert!(matches!(h.rows("#image", true)[0].2, Action::Ignore));
+}
+
+pub fn formats(text: &str) -> [(&'static str, String); 5] {
+    let mut seen = std::collections::HashSet::new();
+    [
+        (
+            "粘贴为单行 / Single line",
+            text.split_whitespace().collect::<Vec<_>>().join(" "),
+        ),
+        ("粘贴去首尾空白 / Trim", text.trim().to_owned()),
+        (
+            "粘贴去重复行 / Unique lines",
+            text.lines()
+                .filter(|line| seen.insert(*line))
+                .collect::<Vec<_>>()
+                .join("\r\n"),
+        ),
+        ("粘贴大写 / Uppercase", text.to_uppercase()),
+        ("粘贴小写 / Lowercase", text.to_lowercase()),
+    ]
+}
+#[test]
+fn transforms() {
+    let f = formats(" 中文  X\r\nY\r\nY");
+    assert_eq!(f[0].1, "中文 X Y Y");
+    assert_eq!(f[2].1, " 中文  X\r\nY");
+    assert!(f[4].1.ends_with('y'));
+}
+
+#[test]
+fn ordered() {
+    let mut h = History::default();
+    for v in ["a", "b", "c"] {
+        h.push(v.into());
+    }
+    for v in ["b", "c", "a", "c"] {
+        h.toggle(v.into());
+    }
+    assert_eq!(h.sequence().unwrap(), "b\r\na");
+    h.edit("a", true, 30);
+    assert_eq!(h.sequence().unwrap(), "b");
+}
+
+#[test]
+fn legacy_and_ram_only() {
+    let mut h: History = serde_json::from_str(r#"[["old"],1,[1]]"#).unwrap();
+    let cfg = crate::config::Config {
+        clip_files: true,
+        ..Default::default()
+    };
+    h.capture(
+        Sample::Binary(15, "private paths".into(), vec![2; 20]),
+        &cfg,
+    );
+    let dir = std::env::temp_dir().join(format!("wox-legacy-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    h.store(&dir).unwrap();
+    let stored = History::load(&dir).unwrap();
+    assert_eq!(stored.entries, ["old"]);
+    assert_eq!(stored.pinned, 1);
+    History::default().store(&dir).unwrap();
+    std::fs::remove_dir(dir).unwrap();
 }
