@@ -12,6 +12,8 @@ use windows_sys::{
 pub const READY: u32 = WM_APP + 2;
 #[derive(Default)]
 struct Panel {
+    preview: preview::Pane,
+    marked: Vec<String>,
     compact: bool,
     grouped: bool,
     refine: Option<String>,
@@ -151,7 +153,12 @@ impl Panel {
         {
             54
         } else {
-            63 + 50 * self.rows() as i32
+            let min = if self.preview_path().is_some() {
+                self.work.map_or(5, |w| w.2.min(5))
+            } else {
+                1
+            };
+            63 + 50 * self.rows().max(min) as i32
         }
     }
     fn rows(&self) -> usize {
@@ -326,6 +333,16 @@ pub unsafe fn height(d: i32) -> i32 {
     })
 }
 unsafe fn refresh(h: HWND) {
+    PANEL.with_borrow(|p| {
+        p.preview.request(
+            h,
+            if IsWindowVisible(h) != 0 {
+                p.preview_path()
+            } else {
+                None
+            },
+        )
+    });
     let edit = GetDlgItem(h, 100);
     if !edit.is_null() && GetWindowTextLengthW(edit) == 0 {
         InvalidateRect(edit, std::ptr::null(), 1);
@@ -423,6 +440,9 @@ pub unsafe fn changed(h: HWND) {
         {
             query = format!(":file {} type:folder", folder.trim());
         }
+        if p.overlay.is_none() && query != p.query.raw {
+            p.marked.clear()
+        }
         p.query.update(&query, &[]);
         let navigating = crate::worker::navigation(&p.query.raw).is_some() && p.overlay.is_none();
         p.pending = navigating;
@@ -490,7 +510,7 @@ pub unsafe fn ready(h: HWND) {
         while let Some(event) = p.worker.as_ref().and_then(|w| w.rx.try_recv().ok()) {
             // Stale replies must not repaint a newer result list.
             match &event {
-                Event::Rows(seq, _) | Event::Files(seq, _)
+                Event::Rows(seq, _) | Event::Files(seq, _) | Event::Local(seq, _)
                     if !p.query.current(*seq) || p.overlay.is_some() =>
                 {
                     continue;
@@ -512,6 +532,15 @@ pub unsafe fn ready(h: HWND) {
                         p.pending = false;
                         p.external = rows;
                         p.search();
+                    }
+                }
+                Event::Local(seq, items) => {
+                    KillTimer(h, 94);
+                    if !p.expire_lookup(std::time::Instant::now()) {
+                        p.accept(seq, Ok(items));
+                        p.everything = Some(false);
+                        p.file_error = Some(27);
+                        p.offline = true;
                     }
                 }
                 Event::Files(seq, result) => {
@@ -814,7 +843,8 @@ fn symbol(action: Option<&Action>, q: &str, file: bool) -> u16 {
         Some(Action::Cmd(..)) => 0xe756,
         Some(Action::Favorite(_)) => 0xe734,
         Some(Action::Pin(_)) => 0xe718,
-        Some(Action::Copy(_)) => 0xe8c8,
+        Some(Action::Copy(_) | Action::BatchFiles) => 0xe8c8,
+        Some(Action::Restore(s)) if s.starts_with(":file ") => 0xe71c,
         Some(Action::Locate(_)) => 0xe8b7,
         Some(Action::Restore(prefix)) if crate::core::arguments(q, ":").is_some() => {
             match prefix.trim() {
@@ -870,10 +900,23 @@ pub(crate) unsafe fn pill(dc: HDC, r: RECT, radius: i32, color: u32) {
 }
 pub unsafe fn paint_placeholder(edit: HWND, dc: HDC) {
     PANEL.with_borrow(|p| {
-        if p.overlay.is_some() {
-            return;
-        }
-        let hint = if p.refine.is_some() {
+        let hint = if let Some(overlay) = &p.overlay {
+            if overlay.kind == OverlayKind::Filters {
+                if p.cfg.english {
+                    "Find a file filter".into()
+                } else {
+                    "搜索文件筛选条件".into()
+                }
+            } else if overlay.kind == OverlayKind::Batch {
+                if p.cfg.english {
+                    format!("Copy {} selected items", p.marked.len())
+                } else {
+                    format!("复制选中的 {} 项", p.marked.len())
+                }
+            } else {
+                return;
+            }
+        } else if p.refine.is_some() {
             if p.cfg.english {
                 "Filter these results".into()
             } else {
@@ -961,8 +1004,34 @@ pub unsafe fn paint(h: HWND, dc: HDC) {
             );
         }
         if p.cfg.footer {
-            let hint = if p.refine.is_some() && p.overlay.is_none() {
+            let count;
+            let hint = if !p.marked.is_empty() && p.overlay.is_none() {
+                count = if p.cfg.english {
+                    format!("{} selected    Ctrl+K Actions    Esc Clear", p.marked.len())
+                } else {
+                    format!("已选 {} 项    Ctrl+K 操作    Esc 清除", p.marked.len())
+                };
+                &count
+            } else if p.refine.is_some() && p.overlay.is_none() {
                 "Esc  返回 / Back     Ctrl+K  操作 / Actions"
+            } else if p.overlay.is_none()
+                && !p.offline
+                && crate::filters::explicit(&p.query.raw)
+                && p.records
+                    .favorites
+                    .contains_key(&format!("wox:query:{}", p.query.raw.trim()))
+            {
+                if p.cfg.english {
+                    "Saved · Ctrl+S Remove    Ctrl+L Filters    F3 Preview"
+                } else {
+                    "已保存 · Ctrl+S 取消保存    Ctrl+L 筛选    F3 预览"
+                }
+            } else if p.file_error == Some(27) && p.overlay.is_none() {
+                if p.cfg.english {
+                    "Offline · Limited folder search · Up to 30 results"
+                } else {
+                    "离线 · 仅检索指定目录的有限范围 · 最多 30 项"
+                }
             } else if p.offline && !p.hits.is_empty() && p.overlay.is_none() {
                 if p.cfg.english {
                     "Everything offline · Local results only"
@@ -992,6 +1061,14 @@ pub unsafe fn paint(h: HWND, dc: HDC) {
                 }
             } else if p.overlay.is_some() {
                 "Esc  返回 / Back    ·    Enter  确认 / Select"
+            } else if p.file_at(p.selected).is_some()
+                || crate::filters::request(&p.query.raw).is_some()
+            {
+                if p.cfg.english {
+                    "F3 Preview    Ins Select    Ctrl+L Filters    Ctrl+K Actions"
+                } else {
+                    "F3 预览    Ins 多选    Ctrl+L 筛选    Ctrl+K 操作"
+                }
             } else if !p.hits.is_empty()
                 && matches!(
                     p.action(p.selected),
@@ -1071,6 +1148,7 @@ pub unsafe fn paint(h: HWND, dc: HDC) {
                     0xe7ba,
                     label("Everything 不可用", "Everything unavailable"),
                     match p.file_error {
+                        Some(27) => label("限定范围内未找到匹配项", "No matches in limited scope"),
                         Some(20 | 21) => label(
                             "请检查程序旁的 Everything64.dll",
                             "Check Everything64.dll next to the launcher",
@@ -1120,9 +1198,35 @@ pub unsafe fn paint(h: HWND, dc: HDC) {
             );
             return;
         }
+        let mut rc = rc;
+        if let Some(id) = p.preview_path() {
+            let split = rc.right * 56 / 100;
+            p.preview.draw(
+                dc,
+                RECT {
+                    left: split,
+                    top: scale(56),
+                    right: rc.right,
+                    bottom: scale(footer),
+                },
+                id,
+                dpi,
+                p.cfg.english,
+            );
+            rc.right = split;
+        }
+        let box_at = |x, y, b| RECT {
+            left: scale(x),
+            top: scale(y),
+            bottom: scale(b),
+            right: rc.right - scale(14),
+        };
         for (i, hit) in p.hits.iter().enumerate().skip(p.top).take(p.rows()) {
             let y = 60 + 50 * (i - p.top) as i32;
             let selected = i == p.selected;
+            let checked = !p.marked.is_empty()
+                && p.file_at(i)
+                    .is_some_and(|path| p.marked.iter().any(|id| id == path));
             let accent = if selected {
                 colors.highlight
             } else {
@@ -1179,7 +1283,26 @@ pub unsafe fn paint(h: HWND, dc: HDC) {
             let icon = target
                 .and_then(|a| p.worker.as_mut().map(|w| w.icon(&a.id, scale(32))))
                 .unwrap_or_default();
-            if let Some(Action::Swatch(_, color)) = action {
+            if checked {
+                let badge = RECT {
+                    left: scale(26),
+                    right: scale(50),
+                    top: scale(y + 13),
+                    bottom: scale(y + 37),
+                };
+                pill(dc, badge, scale(10), accent);
+                glyph(
+                    dc,
+                    badge,
+                    0xe73e,
+                    scale(16),
+                    if selected {
+                        colors.selection
+                    } else {
+                        colors.bg
+                    },
+                );
+            } else if let Some(Action::Swatch(_, color)) = action {
                 let mut rect = RECT {
                     left: scale(22),
                     right: scale(54),
@@ -1359,7 +1482,9 @@ fn open(app: &App) -> bool {
     }
 }
 mod actions;
+mod files;
 mod navigation;
+mod preview;
 mod results;
 use actions::execute;
 impl Panel {
@@ -1374,6 +1499,15 @@ impl Panel {
             n,
             self.rows_data.get(self.hits.get(n)?.index)?.clone(),
         ))
+    }
+    unsafe fn mouse_row(&self, h: HWND, b: isize) -> Option<usize> {
+        let mut r = zeroed();
+        GetClientRect(h, &mut r);
+        let x = b as i16 as i32;
+        if x < 0 || x >= r.right || (self.preview_path().is_some() && x >= r.right * 56 / 100) {
+            return None;
+        }
+        self.row_at(mouse_y(h, b))
     }
     fn row_at(&self, y: i32) -> Option<usize> {
         if y < 60 || !self.error.is_empty() {
@@ -1421,7 +1555,7 @@ pub unsafe fn pointer(h: HWND, b: isize) {
         if p.pointer.replace(b) == Some(b) {
             return false;
         }
-        let next = p.row_at(mouse_y(h, b));
+        let next = p.mouse_row(h, b);
         let changed = next != p.hover;
         p.hover = next;
         if changed && next.is_some() {
@@ -1440,7 +1574,7 @@ pub unsafe fn pointer(h: HWND, b: isize) {
 }
 pub unsafe fn wheel(h: HWND, a: usize) {
     if PANEL.with_borrow_mut(|p| p.wheel((a >> 16) as i16 as i32)) {
-        InvalidateRect(h, std::ptr::null(), 1);
+        refresh(h);
     }
 }
 thread_local! {
@@ -1454,14 +1588,18 @@ pub fn drag_cancel() {
 pub unsafe fn drag_start(h: HWND, b: isize) {
     drag_cancel();
     let action = PANEL.with_borrow_mut(|p| {
-        let n = p.row_at(mouse_y(h, b))?;
+        let n = p.mouse_row(h, b)?;
         let action = p.action(n)?;
+        if GetKeyState(VK_CONTROL as i32) < 0 && p.toggle_file(n) {
+            p.navigate(n as isize - p.selected as isize);
+            return Some(Action::Ignore);
+        }
         p.navigate(n as isize - p.selected as isize);
         PRESS.set(p.press_target(n));
         Some(action)
     });
     if action.is_some() {
-        InvalidateRect(h, std::ptr::null(), 0);
+        refresh(h);
     }
     if let Some(Action::Open(app)) = action
         && app.source == Source::File
@@ -1496,10 +1634,10 @@ pub unsafe fn click(h: HWND, b: isize) {
     let pressed = PRESS.take();
     if let Some((_, id)) = DRAG.take() {
         windows_sys::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
-        if !PANEL.with_borrow(|p|matches!(p.row_at(mouse_y(h,b)).and_then(|n|p.action(n)),Some(Action::Open(app)) if app.id==id)){return;}
+        if !PANEL.with_borrow(|p|matches!(p.mouse_row(h,b).and_then(|n|p.action(n)),Some(Action::Open(app)) if app.id==id)){return;}
     }
     let action = PANEL.with_borrow(|p| {
-        let n = p.row_at(mouse_y(h, b))?;
+        let n = p.mouse_row(h, b)?;
         if pressed.is_none() || p.press_target(n) != pressed {
             return None;
         }
@@ -1571,6 +1709,61 @@ pub unsafe fn key(h: HWND, key: u16, alt: bool) -> bool {
     key_with_modifiers(h, key, alt, shift, ctrl)
 }
 unsafe fn key_with_modifiers(h: HWND, key: u16, alt: bool, shift: bool, ctrl: bool) -> bool {
+    if !alt && ctrl && !shift && key == VK_S {
+        let save = PANEL.with_borrow(|p| {
+            let menu = p.overlay.as_ref()?;
+            (menu.kind == OverlayKind::Filters)
+                .then(|| menu.actions.first())
+                .flatten()
+                .filter(|a| matches!(a, Action::Favorite(_)))
+                .cloned()
+        });
+        if save.is_some() {
+            execute(h, save);
+            return true;
+        }
+        if let Some(app) = PANEL.with_borrow(Panel::saved_search) {
+            PANEL.with_borrow_mut(|p| p.records.favorite(app.id, app.name));
+            refresh(h);
+            return true;
+        }
+        return false;
+    }
+    if !alt && ctrl && !shift && key == VK_L {
+        let menu = PANEL.with_borrow(|p| p.filter_menu());
+        if let Some(menu) = menu {
+            PANEL.with_borrow_mut(|p| p.overlay = Some(menu));
+            input(h, "")
+        }
+        return true;
+    }
+    if !alt && !ctrl && key == VK_INSERT && PANEL.with_borrow_mut(|p| p.toggle_file(p.selected)) {
+        refresh(h);
+        return true;
+    }
+    if !alt
+        && !shift
+        && !ctrl
+        && key == VK_F3
+        && PANEL.with_borrow(|p| {
+            p.file_at(p.selected).is_some()
+                || (p.overlay.is_none()
+                    && p.preview.enabled
+                    && crate::core::arguments(&p.query.raw, ":clip").is_none())
+        })
+    {
+        PANEL.with_borrow_mut(|p| {
+            if p.compact {
+                p.compact = false;
+                p.preview.enabled = true;
+                p.navigate(0);
+            } else {
+                p.preview.enabled = !p.preview.enabled
+            }
+        });
+        refresh(h);
+        return true;
+    }
     if !alt && ctrl && key == VK_F {
         if PANEL.with_borrow(|p| {
             p.overlay.is_none() && p.refine.is_none() && p.error.is_empty() && !p.hits.is_empty()
@@ -1821,6 +2014,13 @@ unsafe fn key_with_modifiers(h: HWND, key: u16, alt: bool, shift: bool, ctrl: bo
             refresh(h)
         }
         VK_TAB => {
+            if !shift
+                && !ctrl
+                && let Some(q) = PANEL.with_borrow(Panel::complete_folder)
+            {
+                execute(h, Some(Action::Restore(q)));
+                return true;
+            }
             PANEL.with_borrow_mut(|p| p.tab(shift));
             refresh(h)
         }
@@ -1867,6 +2067,7 @@ fn argument_mode() {
         alias: String::new(),
     };
     p.overlay = Some(Overlay {
+        kind: OverlayKind::Standard,
         raw: "example".into(),
         selected: app.id.clone(),
         entries: vec![],
@@ -1961,8 +2162,21 @@ fn launch_fixtures() {
 }
 pub unsafe fn cancel(h: HWND) {
     drag_cancel();
+    if PANEL.with_borrow(|p| {
+        p.overlay
+            .as_ref()
+            .is_some_and(|o| o.kind == OverlayKind::Batch)
+    }) {
+        PANEL.with_borrow_mut(|p| {
+            p.overlay = None;
+            p.refine = None
+        });
+        SetWindowTextW(GetDlgItem(h, 100), w!(""));
+    }
     KillTimer(h, 94);
     PANEL.with_borrow_mut(|p| {
+        p.preview.request(h, None);
+        p.marked.clear();
         p.deadline = None;
         p.pending = false;
         p.query.seq = p.query.seq.wrapping_add(1);
@@ -2028,7 +2242,14 @@ fn mixed_order() {
     p.accept(1, Ok(vec![]));
     assert!(p.action(0).is_none())
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OverlayKind {
+    Standard,
+    Filters,
+    Batch,
+}
 struct Overlay {
+    kind: OverlayKind,
     files: Vec<String>,
     raw: String,
     selected: String,
@@ -2071,6 +2292,17 @@ unsafe fn set_edit(h: HWND, text: &str) {
     SendMessageW(edit, 0xb1, 0, -1);
 }
 pub unsafe fn back(h: HWND) -> bool {
+    if PANEL.with_borrow_mut(|p| {
+        if p.overlay.is_none() && !p.marked.is_empty() {
+            p.marked.clear();
+            true
+        } else {
+            false
+        }
+    }) {
+        refresh(h);
+        return true;
+    }
     let state = PANEL.with_borrow_mut(|p| {
         let (raw, files, selected, filter) = if let Some(o) = p.overlay.take() {
             (o.raw, o.files, Some(o.selected), p.refine.take())
@@ -2098,8 +2330,10 @@ pub unsafe fn back(h: HWND) -> bool {
     let Some((raw, files, selected, filter, external)) = state else {
         return false;
     };
+    let marked = PANEL.with_borrow_mut(|p| std::mem::take(&mut p.marked));
     input(h, &raw);
     PANEL.with_borrow_mut(|p| {
+        p.marked = marked;
         p.files = files;
         p.external = external;
         p.refine = filter.clone();
@@ -2130,10 +2364,13 @@ pub unsafe fn menu(h: HWND, mouse: Option<isize>) {
             return None;
         }
         let n = if let Some(b) = mouse {
-            p.row_at(mouse_y(h, b))?
+            p.mouse_row(h, b)?
         } else {
             p.selected
         };
+        if !p.marked.is_empty() {
+            return Some(p.batch_menu());
+        }
         if p.hits.is_empty() || !p.error.is_empty() {
             return p.tool_menu(n);
         }
@@ -2162,6 +2399,7 @@ pub unsafe fn menu(h: HWND, mouse: Option<isize>) {
             })
             .collect();
             return Some(Overlay {
+                kind: OverlayKind::Standard,
                 files: vec![],
                 raw: p.query.raw.clone(),
                 selected: String::new(),
@@ -2336,6 +2574,7 @@ pub unsafe fn menu(h: HWND, mouse: Option<isize>) {
             })
             .unzip();
         Some(Overlay {
+            kind: OverlayKind::Standard,
             files: p.files.clone(),
             raw: p.query.raw.clone(),
             selected: app.id,
@@ -2388,9 +2627,16 @@ unsafe fn copy(h: HWND, id: &str) -> bool {
     clipboard(h, id)
 }
 pub(crate) unsafe fn clipboard(h: HWND, id: &str) -> bool {
+    let data: Vec<_> = id
+        .encode_utf16()
+        .chain([0])
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    set_clipboard(h, 13, &data)
+}
+unsafe fn set_clipboard(h: HWND, format: u32, data: &[u8]) -> bool {
     use windows_sys::Win32::System::{DataExchange::*, Memory::*};
-    let data: Vec<_> = id.encode_utf16().chain([0]).collect();
-    let mem = GlobalAlloc(GMEM_MOVEABLE, data.len() * 2);
+    let mem = GlobalAlloc(GMEM_MOVEABLE, data.len());
     if mem.is_null() {
         return false;
     }
@@ -2402,7 +2648,7 @@ pub(crate) unsafe fn clipboard(h: HWND, id: &str) -> bool {
     std::ptr::copy_nonoverlapping(data.as_ptr(), dst.cast(), data.len());
     GlobalUnlock(mem);
     if OpenClipboard(h) != 0 {
-        let ok = EmptyClipboard() != 0 && !SetClipboardData(13, mem).is_null();
+        let ok = EmptyClipboard() != 0 && !SetClipboardData(format, mem).is_null();
         CloseClipboard();
         if ok {
             return true;
@@ -2455,6 +2701,7 @@ unsafe fn history(h: HWND) {
             })
             .unzip();
         p.overlay = Some(Overlay {
+            kind: OverlayKind::Standard,
             files: p.files.clone(),
             raw: p.query.raw.clone(),
             selected,
@@ -2785,6 +3032,30 @@ pub unsafe fn apply(h: HWND, c: crate::config::Config, logging: bool) {
 #[cfg(test)]
 pub mod bench {
     use super::*;
+    pub fn preview_fixture() {
+        let root = std::env::current_dir().unwrap();
+        PANEL.with_borrow_mut(|p| {
+            p.accept(
+                p.query.seq,
+                Ok([
+                    "docs/images/color-tools.png",
+                    "src/core.rs",
+                    "src",
+                    "docs/guide.md",
+                    "src/main.rs",
+                ]
+                .into_iter()
+                .map(|x| root.join(x).display().to_string())
+                .collect()),
+            )
+        });
+    }
+    pub fn preview_status() -> (bool, usize, bool) {
+        PANEL.with_borrow(|p| (p.preview.ready(), p.marked.len(), p.overlay.is_some()))
+    }
+    pub unsafe fn press(h: HWND, key: u16, ctrl: bool) {
+        assert!(key_with_modifiers(h, key, false, false, ctrl))
+    }
     pub fn font_count() -> usize {
         FONTS.with_borrow(Vec::len)
     }

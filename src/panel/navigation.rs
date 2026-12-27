@@ -18,7 +18,11 @@ impl Panel {
         let q = match self.tools.get(hit.index)? {
             Action::Cmd(cmd, false) => format!("> {cmd}"),
             Action::Browse(url) if crate::tools::valid(url) => url.clone(),
-            Action::Restore(q) if q.starts_with("> ") || crate::tools::valid(q) => q.clone(),
+            Action::Restore(q)
+                if q.starts_with("> ") || crate::filters::explicit(q) || crate::tools::valid(q) =>
+            {
+                q.clone()
+            }
             _ => return None,
         };
         if q.encode_utf16().count() > 1024 {
@@ -88,6 +92,7 @@ impl Panel {
             Some(Action::Restore(q)) => {
                 return match q.trim() {
                     ":app" | "b *" => Apps,
+                    s if crate::filters::explicit(s) => Files,
                     ":dir" | "cd" | ":file" | ":folder" | ":es" => Files,
                     ":bm" | ":web" => Web,
                     ":plug" => Plugins,
@@ -161,6 +166,7 @@ impl Panel {
             })
             .unzip();
         Some(Overlay {
+            kind: OverlayKind::Standard,
             entries,
             actions,
             selected: target.map(|a| a.id.clone()).unwrap_or_default(),

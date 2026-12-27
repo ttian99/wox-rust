@@ -129,6 +129,7 @@ pub(super) unsafe fn execute(h: HWND, a: Option<Action>) {
                     })
                     .collect();
                 p.overlay = Some(Overlay {
+                    kind: OverlayKind::Standard,
                     raw,
                     entries,
                     files: vec![],
@@ -211,6 +212,15 @@ pub(super) unsafe fn execute(h: HWND, a: Option<Action>) {
                 }
             });
             back(h);
+        }
+        Some(Action::BatchFiles) => {
+            let data = PANEL.with_borrow(|p| files::drop_bytes(&p.marked));
+            if data.is_some_and(|bytes| set_clipboard(h, 15, &bytes)) {
+                back(h);
+                ShowWindow(h, SW_HIDE);
+            } else {
+                failure()
+            }
         }
         Some(Action::CopyFile(app)) => {
             if copy_file(&app.id).is_ok() {

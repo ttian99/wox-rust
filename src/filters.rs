@@ -19,14 +19,7 @@ pub fn compile(term: &str) -> Result<String, &'static str> {
 pub fn plan(term: &str) -> Result<(String, Option<u32>), &'static str> {
     let mut sort = None;
     let mut query = vec!["file:".to_owned()];
-    let mut quoted = false;
-    let words = term.split(|c: char| {
-        if c == '"' {
-            quoted = !quoted;
-        }
-        !quoted && c.is_whitespace()
-    });
-    for word in words.filter(|s| !s.is_empty()) {
+    for word in words(term)? {
         let lower = word.to_ascii_lowercase();
         let Some((key, value)) = lower.split_once(':') else {
             query.push(word.into());
@@ -111,10 +104,24 @@ pub fn plan(term: &str) -> Result<(String, Option<u32>), &'static str> {
         };
         query.push(filter);
     }
-    if quoted {
-        return Err("缺少结束引号 / Unclosed quote");
-    }
     Ok((query.join(" "), sort))
+}
+pub fn words(term: &str) -> Result<Vec<&str>, &'static str> {
+    let mut quoted = false;
+    let parts = term
+        .split(|c: char| {
+            if c == '"' {
+                quoted = !quoted
+            }
+            !quoted && c.is_whitespace()
+        })
+        .filter(|s| !s.is_empty())
+        .collect();
+    if quoted {
+        Err("缺少结束引号 / Unclosed quote")
+    } else {
+        Ok(parts)
+    }
 }
 #[test]
 fn file_query() {

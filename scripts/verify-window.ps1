@@ -120,6 +120,24 @@ try{
     Start-Sleep -Milliseconds 250
     if([M0Window]::SendMessage($edit,14,0,$null).ToInt32() -ne 7){throw "Restore failed"}
     "Everything + menu + Esc OK"
+    } else {
+      # A single local fixture must expand to the preview layout without the SDK.
+      $fixture=New-Item -Type Directory -Path "$testHome/offline scope"
+      'local text' | Set-Content -LiteralPath "$fixture/preview.txt"
+      $query=':file in:"'+$fixture.FullName+'" ext:txt'
+      [void][M0Window]::SendMessage($edit,12,0,$query)
+      Start-Sleep -Milliseconds 600
+      [void][M0Window]::GetWindowRect($h,$rc)
+      $collapsed=$rc[3]-$rc[1]
+      [void][M0Window]::PostMessageW($edit,256,0x72,0)
+      Start-Sleep -Milliseconds 300
+      [void][M0Window]::GetWindowRect($h,$rc)
+      if($rc[3]-$rc[1] -le $collapsed){throw 'Offline preview did not expand'}
+      [void][M0Window]::PostMessageW($edit,256,0x72,0)
+      Start-Sleep -Milliseconds 200
+      [void][M0Window]::GetWindowRect($h,$rc)
+      if($rc[3]-$rc[1] -ne $collapsed){throw 'Offline preview did not collapse'}
+      'Offline scope + F3 preview OK'
     }
    }
    if([M0Window]::IsWindowVisible($h) -ne $expected){throw "Toggle failed, expected visible=$expected"}

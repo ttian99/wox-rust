@@ -608,6 +608,9 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
         }
         WM_RBUTTONUP => crate::panel::menu(h, Some(b)),
         WM_LBUTTONUP => crate::panel::click(h, b),
+        n if n == WM_APP + 23 => {
+            InvalidateRect(h, null(), 0);
+        }
         crate::panel::READY => crate::panel::ready(h),
         WM_COMMAND if a >> 16 == 0x300 => {
             if !IME.get() {
@@ -1164,6 +1167,9 @@ unsafe fn create_window() -> (HWND, HWND) {
     } else {
         w!("WoxRustM0")
     };
+    create_window_class(class)
+}
+unsafe fn create_window_class(class: *const u16) -> (HWND, HWND) {
     let instance = GetModuleHandleW(null());
     let brush = null_mut();
     let wc = WNDCLASSW {

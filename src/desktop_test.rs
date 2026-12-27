@@ -539,3 +539,54 @@ fn paste_window_pair() {
         panel::shutdown();
     }
 }
+
+#[test]
+fn preview_navigation() {
+    unsafe {
+        let (h, edit) = create_window_class(w!("WoxRustPreviewTest"));
+        SetWindowPos(
+            h,
+            null_mut(),
+            -30000,
+            -30000,
+            800,
+            146,
+            SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW,
+        );
+        bench::enable(true);
+        SetWindowTextW(edit, w!(":file example"));
+        bench::preview_fixture();
+        bench::press(h, VK_F3, false);
+        let ready = || {
+            let start = Instant::now();
+            while !bench::preview_status().0 {
+                assert!(start.elapsed() < Duration::from_secs(4));
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        ready();
+        snapshot(h, "p23-image");
+        let y = 85 * GetDpiForWindow(h) as isize / 96;
+        SendMessageW(h, WM_RBUTTONUP, 0, (y << 16) + 700);
+        assert_eq!(bench::preview_status(), (true, 0, false));
+        bench::press(h, VK_INSERT, false);
+        bench::press(h, VK_DOWN, false);
+        bench::press(h, VK_INSERT, false);
+        ready();
+        snapshot(h, "p23-code");
+        bench::press(h, VK_K, true);
+        assert_eq!(bench::preview_status(), (false, 2, true));
+        assert!(panel::back(h));
+        assert_eq!(bench::preview_status().1, 2);
+        assert!(panel::back(h));
+        assert_eq!(bench::preview_status().1, 0);
+        bench::press(h, VK_L, true);
+        snapshot(h, "p23-filters");
+        assert!(panel::back(h));
+        ready();
+        ShowWindow(h, SW_HIDE);
+        assert_eq!(bench::preview_status(), (false, 0, false));
+        DestroyWindow(h);
+        panel::shutdown();
+    }
+}

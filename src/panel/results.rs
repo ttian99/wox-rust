@@ -159,7 +159,7 @@ impl Panel {
                         .unwrap_or_else(|| id.clone());
                     (
                         name.clone(),
-                        format!("{id}  ·  Ctrl+→ 浏览"),
+                        format!("{id}  ·  Tab 补全 / Complete  ·  Ctrl+→ 浏览"),
                         Action::Open(App {
                             name,
                             id: id.clone(),

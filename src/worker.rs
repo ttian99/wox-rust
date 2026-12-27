@@ -53,6 +53,7 @@ fn decode(raw: &str) -> Option<Vec<App>> {
 pub enum Event {
     Rows(u64, Vec<crate::tools::Row>),
     Files(u64, Result<Vec<String>, i32>),
+    Local(u64, Vec<String>),
     Snapshot(Vec<App>),
     Done(bool),
     Icon(String, IconSize, Icon),
@@ -363,6 +364,11 @@ impl Worker {
                             result
                         }
                     };
+                    if matches!(result, Err(20..=22 | 25))
+                        && let Some(items) = limited_files(&q)
+                    {
+                        return Event::Local(seq, items);
+                    }
                     Event::Files(seq, result)
                 })
                 .unwrap_or_else(|| {
@@ -631,4 +637,154 @@ fn stale_activation_coalesces() {
     assert!(requests.try_recv().is_ok());
     worker.refresh_if_stale();
     assert!(requests.try_recv().is_err());
+}
+
+pub(crate) fn local_path(path: &std::path::Path) -> bool {
+    use std::{
+        os::windows::fs::MetadataExt,
+        path::{Component, Prefix},
+    };
+    use windows_sys::Win32::Storage::FileSystem::*;
+    let Some(Component::Prefix(prefix)) = path.components().next() else {
+        return false;
+    };
+    let Prefix::Disk(letter) = prefix.kind() else {
+        return false;
+    };
+    let drive = [letter as u16, 58, 92, 0];
+    path.is_absolute()
+        && path.components().count() <= 128
+        && !path.components().any(|c| matches!(c, Component::ParentDir))
+        && unsafe { GetDriveTypeW(drive.as_ptr()) } == 3
+        && path
+            .ancestors()
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .all(|a| {
+                std::fs::symlink_metadata(a).is_ok_and(|m| {
+                    m.file_attributes() & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_OFFLINE)
+                        == 0
+                })
+            })
+}
+
+// Never guess a root or broaden unsupported Everything expressions.
+fn limited_files(raw: &str) -> Option<Vec<String>> {
+    use std::{
+        collections::VecDeque,
+        os::windows::fs::MetadataExt,
+        time::{Duration, Instant},
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_REPARSE_POINT,
+    };
+    let term = crate::filters::request(raw)?;
+    let mut root = None;
+    let mut max_depth = 2;
+    let mut terms = Vec::new();
+    let mut suffixes = Vec::new();
+    let mut dirs = false;
+    for word in crate::filters::words(term).ok()? {
+        let lower = word.to_lowercase();
+        match lower.split_once(':') {
+            Some((key @ ("in" | "parent"), _)) if root.is_none() => {
+                let path = PathBuf::from(word.split_once(':')?.1.trim_matches('"'));
+                if path.parent().is_none()
+                    || !local_path(&path)
+                    || !path.is_dir()
+                    || path.canonicalize().ok()?.parent().is_none()
+                {
+                    return None;
+                }
+                root = Some(path);
+                if key == "parent" {
+                    max_depth = 0
+                }
+            }
+            Some(("type", "folder")) => dirs = true,
+            Some(("type", "file")) => dirs = false,
+            Some(("type" | "ext", _)) => {
+                let filter = crate::filters::compile(word).ok()?;
+                suffixes.push(filter.strip_prefix("file: ext:")?.to_owned());
+            }
+            None if !word.contains(['*', '?', '|', '!', '<', '>']) => {
+                terms.push(lower.trim_matches('"').to_owned())
+            }
+            _ => return None,
+        }
+    }
+    let mut queue = VecDeque::from([(root?, 0)]);
+    let mut rows = Vec::new();
+    let mut remaining = 512;
+    let start = Instant::now();
+    while let Some((dir, depth)) = queue.pop_front() {
+        if remaining == 0 || start.elapsed() > Duration::from_millis(120) {
+            break;
+        }
+        if !local_path(&dir) {
+            continue;
+        }
+        let Ok(items) = dir.read_dir() else { continue };
+        for entry in items {
+            if remaining == 0 || start.elapsed() > Duration::from_millis(120) {
+                return Some(rows);
+            }
+            remaining -= 1;
+            let Ok(entry) = entry else { continue };
+            let Ok(meta) = entry.metadata() else { continue };
+            if meta.file_attributes() & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_OFFLINE) != 0
+            {
+                continue;
+            }
+            let path = entry.path();
+            if meta.is_dir() && depth < max_depth {
+                queue.push_back((path.clone(), depth + 1))
+            }
+            if dirs != meta.is_dir() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().to_lowercase();
+            let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("");
+            if terms.iter().all(|s| name.contains(s))
+                && suffixes
+                    .iter()
+                    .all(|list| list.split(';').any(|e| ext.eq_ignore_ascii_case(e)))
+            {
+                rows.push(path.display().to_string());
+                if rows.len() == 30 {
+                    return Some(rows);
+                }
+            }
+        }
+    }
+    Some(rows)
+}
+#[test]
+fn offline_scope() {
+    for q in [
+        r#":file in:"C:\""#,
+        r":file in:\\server\share",
+        ":file name",
+        ":es file:",
+        ":file in:relative",
+    ] {
+        assert!(limited_files(q).is_none())
+    }
+    let root = std::env::current_dir()
+        .unwrap()
+        .join("target")
+        .join(format!("p23 scope {}", std::process::id()));
+    std::fs::create_dir_all(root.join("one/two/three")).unwrap();
+    for sub in ["", "one", "one/two", "one/two/three"] {
+        std::fs::write(root.join(sub).join("demo.rs"), "abc").unwrap();
+    }
+    let q = format!(r#":file demo in:"{}" type:code"#, root.display());
+    assert_eq!(limited_files(&q).unwrap().len(), 3);
+    assert_eq!(
+        limited_files(&q.replace("in:", "parent:")).unwrap().len(),
+        1
+    );
+    assert!(limited_files(&format!("{q} modified:today")).is_none());
+    std::fs::remove_dir_all(root).unwrap();
 }

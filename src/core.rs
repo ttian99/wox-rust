@@ -45,6 +45,7 @@ pub enum Action {
     Unhide(String),
     Copy(App),
     CopyFile(App),
+    BatchFiles,
     Locate(App),
     PromptArgs(App),
     RunArgs(App),
