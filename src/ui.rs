@@ -650,9 +650,11 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
             } else {
                 SetTimer(h, 88, 3000, None);
             }
+            crate::panel::flow::bind(h);
             SendMessageW(h, WM_DISPLAYCHANGE, 0, 0);
             return 1;
         }
+        WM_TIMER if a == 95 => crate::panel::flow::tick(h),
         WM_TIMER if a == 94 => crate::panel::lookup_timer(h),
         WM_TIMER if a == 92 => {
             crate::panel::clip_expire(h);
@@ -665,6 +667,16 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
         WM_TIMER if a == 88 => {
             if crate::settings::bound() || crate::settings::bind(h) {
                 KillTimer(h, 88);
+            }
+        }
+        WM_HOTKEY if IsWindowEnabled(h) == 0 => return 0,
+        WM_HOTKEY if (300..364).contains(&a) => {
+            if let Some(name) = crate::panel::flow::hotkey(a) {
+                crate::panel::back(h);
+                show(h);
+                let q: Vec<_> = format!("@{name} ").encode_utf16().chain([0]).collect();
+                SetWindowTextW(GetDlgItem(h, EDIT), q.as_ptr());
+                SendMessageW(GetDlgItem(h, EDIT), 0xb1, q.len() - 1, -1);
             }
         }
         WM_HOTKEY if a == 9 => {
@@ -712,7 +724,11 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
                 SetFocus(edit);
             }
         }
-        WM_ACTIVATE if a & 0xffff == 0 && crate::panel::appearance(|cfg| cfg.hide_on_blur) => {
+        WM_ACTIVATE
+            if a & 0xffff == 0
+                && IsWindowEnabled(h) != 0
+                && crate::panel::appearance(|cfg| cfg.hide_on_blur) =>
+        {
             // A candidate window can temporarily activate during composition.
             // Resolve after activation settles, never steal focus from another app.
             // The shell can briefly report no foreground HWND during activation.
@@ -873,6 +889,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
             }
         }
         WM_DESTROY => {
+            crate::panel::flow::unbind(h);
             crate::settings::unbind_clip(h);
             NATIVE_CORNERS.set(None);
             crate::panel::release_fonts();
@@ -1089,6 +1106,7 @@ pub fn run() {
                 MB_OK | MB_ICONWARNING,
             );
         }
+        crate::panel::flow::bind(h);
         if std::env::args().any(|a| a == "--smoke") {
             SendMessageW(h, WM_HOTKEY, 1, 0);
             SetWindowTextW(edit, w!("中文 test"));

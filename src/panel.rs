@@ -28,6 +28,10 @@ struct Panel {
     clips: crate::clips::History,
     clips_dirty: bool,
     clips_paused: bool,
+    run: Option<crate::workflow::Run>,
+    flow_log: std::collections::VecDeque<String>,
+    flow_keys: std::collections::BTreeMap<usize, String>,
+    flows: Option<crate::workflow::Book>,
     snippets: Option<crate::snippets::Book>,
     cfg: crate::config::Config,
     external: Vec<crate::tools::Row>,
@@ -270,6 +274,7 @@ pub unsafe fn init(h: HWND) {
             crate::config::Config::load(&dir)
         };
         if !crate::safe_mode() {
+            p.flows = crate::workflow::Book::load(&dir).ok();
             p.snippets = crate::snippets::Book::load(&dir).ok();
         }
         if p.cfg.clips && !p.clips.listen(h, true) {
@@ -1512,6 +1517,8 @@ fn open(app: &App) -> bool {
     }
 }
 mod actions;
+pub(crate) mod flow;
+pub(crate) use flow::save_flow;
 pub(crate) mod files;
 mod navigation;
 mod preview;
@@ -2990,6 +2997,7 @@ fn history_and_pin() {
         PANEL.with_borrow_mut(|p| p.snippets = Some(Default::default()));
         input(h, ":snip ");
         PANEL.with_borrow(|p| assert!(matches!(p.action(0), Some(Action::Manage(_)))));
+        flow::exercise(h);
         input(h, ":clip 世界 hello");
         menu(h, None);
         let preview = PANEL.with_borrow(|p| p.action(4));
@@ -3135,6 +3143,7 @@ pub unsafe fn apply(h: HWND, c: crate::config::Config, logging: bool) {
             p.idx = Index::configured(std::mem::take(&mut p.idx.apps), p.pinyin, &p.cfg.search);
         }
     });
+    flow::bind(h);
     crate::ui::sync_clip_timer(h);
     crate::ui::update_theme(h);
     SendMessageW(h, WM_SIZE, 0, 0);

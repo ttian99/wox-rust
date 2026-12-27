@@ -147,6 +147,8 @@ impl Panel {
                 ));
             }
             rows
+        } else if let Some(term) = crate::core::arguments(q, ":flow") {
+            self.flow_rows(term.trim())
         } else if let Some(term) = crate::core::arguments(q, ":snip") {
             self.snippets.as_ref().map_or_else(
                 || {
@@ -225,7 +227,18 @@ impl Panel {
             }
             entries
         } else {
-            crate::tools::route(&self.query.raw, &self.cfg)
+            let mut rows = crate::tools::route(&self.query.raw, &self.cfg);
+            if let Some(book) = &self.flows {
+                let mut workflows = book.matches(q, &self.cfg);
+                if !workflows.is_empty() {
+                    if rows.len() == 1 && rows[0].1 == "@alias" {
+                        rows.clear()
+                    }
+                    workflows.append(&mut rows);
+                    rows = workflows;
+                }
+            }
+            rows
         };
         if !rows.is_empty() {
             self.hits.clear();

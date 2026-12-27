@@ -1,0 +1,21 @@
+{
+  "flows": [
+    {
+      "name": "日报",
+      "enabled": false,
+      "steps": [
+        { "type": "delay", "ms": 500 },
+        { "type": "text", "text": "{{date}} {{time}}\r\n今日完成：{{query}}" }
+      ]
+    },
+    {
+      "name": "开发",
+      "enabled": false,
+      "steps": [
+        { "type": "wait", "path": "C:\\Projects\\{{query}}", "ms": 3000 },
+        { "type": "folder", "path": "C:\\Projects\\{{query}}" },
+        { "type": "program", "path": "C:\\Windows\\System32\\notepad.exe", "args": [] }
+      ]
+    }
+  ]
+}

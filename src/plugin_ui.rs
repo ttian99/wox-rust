@@ -3,6 +3,8 @@ use crate::plugins::package;
 use std::path::Path;
 
 enum Target {
+    Review(std::rc::Rc<std::cell::Cell<bool>>),
+    Flow(usize, Option<usize>),
     Plugin(std::path::PathBuf),
     Snippet(Option<crate::snippets::Item>),
 }
@@ -23,7 +25,10 @@ unsafe extern "system" fn dialog_proc(h: HWND, msg: u32, a: usize, b: isize) -> 
             let pad = scale(12);
             let button = scale(96);
             let row = r.bottom - scale(44);
-            let font = if matches!(editor.file, Some(Target::Snippet(_))) {
+            let font = if matches!(
+                editor.file,
+                Some(Target::Snippet(_) | Target::Flow(..) | Target::Review(_))
+            ) {
                 use windows_sys::Win32::Graphics::Gdi::{DEFAULT_GUI_FONT, GetStockObject};
                 GetStockObject(DEFAULT_GUI_FONT) as isize
             } else {
@@ -55,7 +60,7 @@ unsafe extern "system" fn dialog_proc(h: HWND, msg: u32, a: usize, b: isize) -> 
                     | ES_MULTILINE as u32
                     | ES_AUTOVSCROLL as u32
                     | ES_WANTRETURN as u32
-                    | if editor.file.is_none() {
+                    | if matches!(editor.file, None | Some(Target::Review(_))) {
                         ES_READONLY as u32
                     } else {
                         0
@@ -100,7 +105,11 @@ unsafe extern "system" fn dialog_proc(h: HWND, msg: u32, a: usize, b: isize) -> 
                     row,
                     button,
                     scale(30),
-                    "保存 / Save",
+                    if matches!(editor.file, Some(Target::Review(_))) {
+                        "下一步 / Next"
+                    } else {
+                        "保存 / Save"
+                    },
                 );
             }
             add(
@@ -115,7 +124,10 @@ unsafe extern "system" fn dialog_proc(h: HWND, msg: u32, a: usize, b: isize) -> 
             );
             #[cfg(test)]
             if AUTO.get() {
-                if matches!(editor.file, Some(Target::Snippet(_))) {
+                if matches!(
+                    editor.file,
+                    Some(Target::Snippet(_) | Target::Review(_) | Target::Flow(..))
+                ) {
                     PostMessageW(h, WM_CLOSE, 0, 0);
                 } else if editor.file.is_some() {
                     SetWindowTextW(edit, w!("{\"prefix\":\"中文🦀\"}"));
@@ -131,6 +143,11 @@ unsafe extern "system" fn dialog_proc(h: HWND, msg: u32, a: usize, b: isize) -> 
             let editor = &*(GetWindowLongPtrW(h, GWLP_USERDATA) as *const Editor);
             if let Some(file) = &editor.file {
                 let result = match file {
+                    Target::Review(confirmed) => {
+                        confirmed.set(true);
+                        Ok(())
+                    }
+                    Target::Flow(i, j) => crate::panel::save_flow(*i, *j, &text(h, 10)),
                     Target::Plugin(path) => package::save_config(path, &text(h, 10)),
                     Target::Snippet(old) => crate::panel::save_snippet(
                         old.as_ref(),
@@ -304,7 +321,11 @@ fn editor_roundtrip() {
             .unwrap();
         }
     }
-    unsafe { snippet(null_mut(), None).unwrap() };
+    unsafe {
+        snippet(null_mut(), None).unwrap();
+        flow(null_mut(), 0, None, "开发".into()).unwrap();
+        assert!(!preview(null_mut(), "预览".into()).unwrap());
+    };
     AUTO.set(false);
     assert_eq!(
         package::config_body(&file).unwrap(),
@@ -332,4 +353,31 @@ pub(crate) unsafe fn snippet(h: HWND, old: Option<crate::snippets::Item>) -> Res
             file: Some(Target::Snippet(old)),
         },
     )
+}
+
+pub(crate) unsafe fn flow(h: HWND, i: usize, j: Option<usize>, body: String) -> Result<(), String> {
+    show(
+        h,
+        Editor {
+            title: if j.is_none() {
+                "首行名称，次行快捷键（可留空） · 保存后禁用"
+            } else {
+                "编辑单步 JSON · 保存后禁用 · {{query}} 代表搜索参数"
+            },
+            body,
+            file: Some(Target::Flow(i, j)),
+        },
+    )
+}
+pub(crate) unsafe fn preview(h: HWND, body: String) -> Result<bool, String> {
+    let confirmed = std::rc::Rc::new(std::cell::Cell::new(false));
+    show(
+        h,
+        Editor {
+            title: "工作流预览 · 请检查每个目标和参数",
+            body,
+            file: Some(Target::Review(confirmed.clone())),
+        },
+    )?;
+    Ok(confirmed.get())
 }

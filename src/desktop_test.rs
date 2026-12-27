@@ -712,3 +712,21 @@ fn preview_stress() {
         }
     }
 }
+
+#[test]
+#[ignore = "isolated desktop hotkey registration"]
+fn workflow_hotkey() {
+    unsafe {
+        let (h, edit) = create_window_class(w!("WoxFlowTest"));
+        panel::flow::hotkey_fixture(h);
+        SendMessageW(h, WM_HOTKEY, 300, 0);
+        let mut data = [0; 32];
+        let n = GetWindowTextW(edit, data.as_mut_ptr(), 32);
+        assert_eq!(String::from_utf16_lossy(&data[..n as usize]), "@开发 ");
+        assert_eq!(bench::status().2, 1);
+        panel::flow::unbind(h);
+        assert!(panel::flow::hotkey(300).is_none());
+        DestroyWindow(h);
+        panel::shutdown()
+    }
+}

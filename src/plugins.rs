@@ -121,7 +121,7 @@ use windows_sys::Win32::{
     Foundation::{CloseHandle, HANDLE},
     System::JobObjects::*,
 };
-struct Job(HANDLE);
+pub(crate) struct Job(HANDLE);
 impl Drop for Job {
     fn drop(&mut self) {
         unsafe {
@@ -129,7 +129,7 @@ impl Drop for Job {
         }
     }
 }
-fn attach(child: &std::process::Child) -> Option<Job> {
+pub(crate) fn attach(child: &std::process::Child) -> Option<Job> {
     use std::os::windows::io::AsRawHandle;
     unsafe {
         let h = CreateJobObjectW(std::ptr::null(), std::ptr::null());

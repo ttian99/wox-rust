@@ -161,6 +161,11 @@ pub(super) unsafe fn execute(h: HWND, a: Option<Action>) {
                 failure()
             }
         }
+        Some(Action::Flow(op)) => {
+            if let Err(e) = flow::perform(h, op) {
+                PANEL.with_borrow_mut(|p| p.error = e)
+            }
+        }
         Some(Action::Manage(op)) => {
             back(h);
             match manage(h, op) {

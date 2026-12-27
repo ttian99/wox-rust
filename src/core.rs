@@ -35,6 +35,7 @@ pub enum Action {
     Browse(String),
     Ignore,
     Restore(String),
+    Flow(crate::workflow::Op),
     Manage(crate::snippets::Op),
     Snippet(String, bool),
     ClipClear(u32),

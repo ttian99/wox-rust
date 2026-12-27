@@ -371,6 +371,7 @@ pub fn route(raw: &str, cfg: &crate::config::Config) -> Vec<Row> {
                     (":clip #image ", "剪贴板图片 / Images"),
                     (":clip #file ", "剪贴板文件 / Files"),
                     (":clip #link ", "剪贴板链接 / Links"),
+                    (":flow ", "工作流 / Workflows"),
                     (":snip ", "多行片段 / Snippets"),
                     (":phrase ", "快捷短语 / Phrases"),
                     ("b ", "收藏 / Favorites"),
@@ -886,7 +887,7 @@ fn productivity_routes() {
 fn command_groups() {
     let cfg = crate::config::Config::default();
     let commands = route(":", &cfg);
-    assert_eq!(commands.len(), 32);
+    assert_eq!(commands.len(), 33);
     for scope in [
         ":app ",
         ":folder ",

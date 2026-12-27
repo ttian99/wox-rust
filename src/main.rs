@@ -15,6 +15,7 @@ mod themes;
 mod ui;
 mod units;
 mod update;
+mod workflow;
 fn safe_mode() -> bool {
     std::env::args_os().any(|a| a == "--safe-mode")
 }
