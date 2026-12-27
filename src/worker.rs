@@ -496,6 +496,22 @@ impl Worker {
             *slot = Some(i);
         }
     }
+    // Borrow the closest ready size while the worker fetches the requested one.
+    fn fallback(&self, id: &str, size: IconSize) -> usize {
+        use IconSize::*;
+        let alternatives = match size {
+            Normal => [Large, Jumbo],
+            Large => [Normal, Jumbo],
+            Jumbo => [Large, Normal],
+        };
+        alternatives
+            .into_iter()
+            .find_map(|other| {
+                let icon = self.caches.get(&other)?.icons.get(id)?.as_ref()?.0;
+                (icon != 0).then_some(icon)
+            })
+            .unwrap_or_default()
+    }
     pub fn icon(&mut self, id: &str, px: i32) -> usize {
         // Windows paths are case insensitive. Keep a single pending request per size.
         let key = id.to_lowercase();
@@ -508,7 +524,12 @@ impl Worker {
                 let key = cache.order.remove(pos).unwrap();
                 cache.order.push_back(key);
             }
-            return i.as_ref().map_or(0, |i| i.0);
+            let ready = i.as_ref().map_or(0, |i| i.0);
+            return if ready != 0 {
+                ready
+            } else {
+                self.fallback(id, size)
+            };
         }
 
         if !id.is_empty() && self.icons.try_send((original.to_owned(), size)).is_ok() {
@@ -520,7 +541,7 @@ impl Worker {
             cache.order.push_back(id.to_owned());
             cache.icons.insert(id.to_owned(), None);
         }
-        0
+        self.fallback(id, size)
     }
 }
 #[test]
@@ -579,16 +600,29 @@ fn automatic_changes() {
 
 #[test]
 fn stale_activation_coalesces() {
+    let (icons, loads) = mpsc::sync_channel(100);
     let (refresh, requests) = mpsc::sync_channel(1);
-    let worker = Worker {
+    let mut worker = Worker {
         plugins: mpsc::sync_channel(0).0,
         files: mpsc::channel().0,
         rx: mpsc::channel().1,
         refresh,
         last_scan: std::sync::Arc::new(std::sync::Mutex::new(Some(std::time::Instant::now()))),
-        icons: mpsc::sync_channel(1).0,
+        icons,
         caches: HashMap::new(),
     };
+    worker.icon("Demo", 32);
+    worker.icon("demo", 32);
+    assert_eq!(loads.try_iter().count(), 1);
+    let icon =
+        unsafe { windows_sys::Win32::UI::WindowsAndMessaging::CopyIcon(crate::ui::app_icon(32)) };
+    assert!(!icon.is_null());
+    worker.insert("demo".into(), IconSize::Normal, Icon(icon as usize));
+    assert_eq!(worker.icon("DEMO", 64), icon as usize);
+    for i in 0..70 {
+        worker.icon(&i.to_string(), 64);
+    }
+    assert_eq!(worker.caches[&IconSize::Jumbo].icons.len(), 24);
     worker.refresh_if_stale();
     assert!(requests.try_recv().is_err());
     *worker.last_scan.lock().unwrap() =

@@ -92,6 +92,7 @@ pub(super) unsafe fn execute(h: HWND, a: Option<Action>) {
                 ) as usize
                     > 32
             {
+                back(h);
                 ShowWindow(h, SW_HIDE);
             } else {
                 failure()

@@ -12,6 +12,11 @@ use windows_sys::{
 pub const READY: u32 = WM_APP + 2;
 #[derive(Default)]
 struct Panel {
+    compact: bool,
+    grouped: bool,
+    refine: Option<String>,
+    candidates: Vec<Hit>,
+    recall: Option<(String, usize)>,
     indexed_at: Option<std::time::Instant>,
     everything: Option<bool>,
     work: Option<(i32, i32, usize)>,
@@ -50,13 +55,16 @@ impl Panel {
             .is_some_and(|o| matches!(o.actions.as_slice(), [Action::RunArgs(_)]))
     }
     fn home_rows(&self) -> Vec<crate::tools::Row> {
+        if self.cfg.home_mode == 1 {
+            return Vec::new();
+        }
         let mut seen = std::collections::HashSet::new();
         let mut rows = Vec::new();
         let mut recent = self
             .records
             .launches
             .iter()
-            .filter(|_| !self.records.disabled);
+            .filter(|_| self.cfg.home_mode == 0 && !self.records.disabled);
         let mut favorites = self.records.favorites.iter();
         loop {
             let pair = [recent.next().map(|(id, name)| (id, name)), favorites.next()];
@@ -84,7 +92,7 @@ impl Panel {
                         Source::File
                     },
                 };
-                rows.push((name.clone(), format!("{tag}  ·  {id}"), Action::Open(app)));
+                rows.push(self.saved_row(app, &format!("{tag}  ·  ")));
                 if rows.len() >= self.cfg.rows * 4 {
                     return rows;
                 }
@@ -132,9 +140,7 @@ impl Panel {
                 Action::Ignore,
             )];
         }
-        apps.into_iter()
-            .map(|a| (a.name.clone(), a.id.clone(), Action::Open(a)))
-            .collect()
+        apps.into_iter().map(|a| self.saved_row(a, "")).collect()
     }
     fn divider(&self) -> i32 {
         if self.hits.is_empty()
@@ -149,6 +155,9 @@ impl Panel {
         }
     }
     fn rows(&self) -> usize {
+        if self.compact && self.overlay.is_none() {
+            return 1;
+        }
         self.hits
             .len()
             .clamp(1, self.cfg.rows.min(self.work.map_or(usize::MAX, |w| w.2)))
@@ -305,6 +314,10 @@ fn compact_screen() {
     assert_eq!(p.shortcut_row(49), Some(2));
     assert_eq!(p.shortcut_row(57), None);
     assert_eq!(p.row_at(160), None);
+    p.compact = true;
+    p.navigate(0);
+    assert_eq!((p.rows(), p.row_at(60), p.row_at(110)), (1, Some(3), None));
+    assert_eq!(p.divider(), 113);
 }
 pub unsafe fn height(d: i32) -> i32 {
     PANEL.with_borrow(|p| {
@@ -372,9 +385,24 @@ pub unsafe fn changed(h: HWND) {
     let mut s = [0u16; 1025];
     let n = GetWindowTextW(GetDlgItem(h, 100), s.as_mut_ptr(), 1025);
     PANEL.with_borrow_mut(|p| {
+        p.wheel_delta = 0;
+        p.recall = None;
+        if p.overlay.is_none() && p.refine.is_some() {
+            p.refine = Some(String::from_utf16_lossy(&s[..n as usize]));
+            p.locked = false;
+            p.hover = None;
+            p.error.clear();
+            p.hits.clone_from(&p.candidates);
+            p.selected = 0;
+            p.top = 0;
+            p.filter_results();
+            return;
+        }
         p.error.clear();
         p.files.clear();
-        p.external.clear();
+        if p.overlay.is_none() {
+            p.external.clear();
+        }
         p.locked = false;
         p.file_error = None;
         p.offline = false;
@@ -845,7 +873,13 @@ pub unsafe fn paint_placeholder(edit: HWND, dc: HDC) {
         if p.overlay.is_some() {
             return;
         }
-        let hint = if p.cfg.english {
+        let hint = if p.refine.is_some() {
+            if p.cfg.english {
+                "Filter these results".into()
+            } else {
+                "在当前结果中筛选".into()
+            }
+        } else if p.cfg.english {
             format!("Search {} apps, files and commands", p.idx.apps.len())
         } else {
             format!("搜索 {} 个程序、文件或快捷命令", p.idx.apps.len())
@@ -899,6 +933,16 @@ pub unsafe fn paint(h: HWND, dc: HDC) {
                 GetStockObject(DC_BRUSH),
             );
         }
+        if GetFocus() == GetDlgItem(h, 100) {
+            let focus = RECT {
+                left: scale(20),
+                top: scale(52),
+                right: rc.right - scale(20),
+                bottom: scale(54),
+            };
+            SetDCBrushColor(dc, colors.accent);
+            FillRect(dc, &focus, GetStockObject(DC_BRUSH));
+        }
         let footer = p.divider();
         SetDCBrushColor(dc, colors.edge);
         for pos in [54, footer]
@@ -917,7 +961,9 @@ pub unsafe fn paint(h: HWND, dc: HDC) {
             );
         }
         if p.cfg.footer {
-            let hint = if p.offline && !p.hits.is_empty() && p.overlay.is_none() {
+            let hint = if p.refine.is_some() && p.overlay.is_none() {
+                "Esc  返回 / Back     Ctrl+K  操作 / Actions"
+            } else if p.offline && !p.hits.is_empty() && p.overlay.is_none() {
                 if p.cfg.english {
                     "Everything offline · Local results only"
                 } else {
@@ -949,13 +995,13 @@ pub unsafe fn paint(h: HWND, dc: HDC) {
             } else if !p.hits.is_empty()
                 && matches!(
                     p.action(p.selected),
-                    Some(Action::Open(_) | Action::Cmd(..))
+                    Some(Action::Open(_) | Action::Cmd(..) | Action::Browse(_))
                 )
             {
                 if p.cfg.english {
-                    "Enter  Open      Ctrl+O  Actions"
+                    "Ctrl+K  Actions     Ctrl+G  Group     Tab  Category"
                 } else {
-                    "Enter  打开      Ctrl+O  更多操作"
+                    "Ctrl+K  操作      Ctrl+G  分组      Tab  分类"
                 }
             } else if p.cfg.english {
                 ":  Commands      Ctrl+H  History"
@@ -968,7 +1014,7 @@ pub unsafe fn paint(h: HWND, dc: HDC) {
                     right: rc.right - scale(if p.hits.len() > 1 { 96 } else { 20 }),
                     ..box_at(22, footer + 1, footer + FOOTER)
                 },
-                scale(12),
+                scale(p.cfg.path_font.clamp(12, 16)),
                 colors.muted,
                 hint,
                 &[],
@@ -1215,7 +1261,7 @@ pub unsafe fn paint(h: HWND, dc: HDC) {
             );
             let path_size = scale(p.cfg.path_font);
             let old = SelectObject(dc, draw_font(path_size, false));
-            let reason = match hit.reason.split_once('/') {
+            let mut reason = match hit.reason.split_once('/') {
                 Some((zh, en)) if p.cfg.search.explain => {
                     let tag = if p.cfg.english { en } else { zh };
                     let boost = match (hit.personalized, p.cfg.english) {
@@ -1227,6 +1273,9 @@ pub unsafe fn paint(h: HWND, dc: HDC) {
                 }
                 _ => String::new(),
             };
+            if p.grouped && p.overlay.is_none() && !sorted_query(&p.query.raw) {
+                reason = format!("{} · {reason}", p.category(hit.index).label(p.cfg.english));
+            }
             let fits = |part: &str| {
                 let wide: Vec<_> = part.encode_utf16().take(8192).collect();
                 let mut bounds = zeroed();
@@ -1261,7 +1310,7 @@ use windows_sys::Win32::UI::{Input::KeyboardAndMouse::*, Shell::ShellExecuteW};
 impl Panel {
     fn navigate(&mut self, delta: isize) {
         self.hover = None;
-        self.locked = true;
+        self.locked = !self.hits.is_empty();
         self.selected = self
             .selected
             .saturating_add_signed(delta)
@@ -1310,6 +1359,7 @@ fn open(app: &App) -> bool {
     }
 }
 mod actions;
+mod navigation;
 mod results;
 use actions::execute;
 impl Panel {
@@ -1317,6 +1367,13 @@ impl Panel {
         let offset = key.checked_sub(49)? as usize;
         (offset < 9 && offset < self.rows() && self.top + offset < self.hits.len())
             .then_some(self.top + offset)
+    }
+    fn press_target(&self, n: usize) -> Option<(u64, usize, App)> {
+        Some((
+            self.query.seq,
+            n,
+            self.rows_data.get(self.hits.get(n)?.index)?.clone(),
+        ))
     }
     fn row_at(&self, y: i32) -> Option<usize> {
         if y < 60 || !self.error.is_empty() {
@@ -1387,14 +1444,25 @@ pub unsafe fn wheel(h: HWND, a: usize) {
     }
 }
 thread_local! {
+    static PRESS:RefCell<Option<(u64,usize,App)>>=const{RefCell::new(None)};
     static DRAG:RefCell<Option<(isize,String)>>=const{RefCell::new(None)};
 }
 pub fn drag_cancel() {
+    PRESS.take();
     DRAG.take();
 }
 pub unsafe fn drag_start(h: HWND, b: isize) {
     drag_cancel();
-    let action = PANEL.with_borrow(|p| p.action(p.row_at(mouse_y(h, b))?));
+    let action = PANEL.with_borrow_mut(|p| {
+        let n = p.row_at(mouse_y(h, b))?;
+        let action = p.action(n)?;
+        p.navigate(n as isize - p.selected as isize);
+        PRESS.set(p.press_target(n));
+        Some(action)
+    });
+    if action.is_some() {
+        InvalidateRect(h, std::ptr::null(), 0);
+    }
     if let Some(Action::Open(app)) = action
         && app.source == Source::File
         && std::path::Path::new(&app.id).is_absolute()
@@ -1417,6 +1485,7 @@ pub unsafe fn drag_move(h: HWND, b: isize) {
         return;
     }
     if let Some((_, id)) = DRAG.take() {
+        PRESS.take();
         windows_sys::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
         if let Ok(data) = file_data(&id) {
             let _ = SHDoDragDrop(Some(Window(h)), &data, None, DROPEFFECT_COPY);
@@ -1424,11 +1493,18 @@ pub unsafe fn drag_move(h: HWND, b: isize) {
     }
 }
 pub unsafe fn click(h: HWND, b: isize) {
+    let pressed = PRESS.take();
     if let Some((_, id)) = DRAG.take() {
         windows_sys::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
         if !PANEL.with_borrow(|p|matches!(p.row_at(mouse_y(h,b)).and_then(|n|p.action(n)),Some(Action::Open(app)) if app.id==id)){return;}
     }
-    let action = PANEL.with_borrow(|p| p.action(p.row_at(mouse_y(h, b))?));
+    let action = PANEL.with_borrow(|p| {
+        let n = p.row_at(mouse_y(h, b))?;
+        if pressed.is_none() || p.press_target(n) != pressed {
+            return None;
+        }
+        p.action(n)
+    });
     if action.is_some() {
         execute(h, action)
     }
@@ -1491,7 +1567,57 @@ fn quick_keys() {
 }
 pub unsafe fn key(h: HWND, key: u16, alt: bool) -> bool {
     let shift = GetKeyState(VK_SHIFT as i32) < 0;
-    if (key == VK_RETURN && GetKeyState(VK_CONTROL as i32) < 0 || key == VK_F3)
+    let ctrl = GetKeyState(VK_CONTROL as i32) < 0;
+    key_with_modifiers(h, key, alt, shift, ctrl)
+}
+unsafe fn key_with_modifiers(h: HWND, key: u16, alt: bool, shift: bool, ctrl: bool) -> bool {
+    if !alt && ctrl && key == VK_F {
+        if PANEL.with_borrow(|p| {
+            p.overlay.is_none() && p.refine.is_none() && p.error.is_empty() && !p.hits.is_empty()
+        }) {
+            PANEL.with_borrow_mut(|p| {
+                p.candidates.clone_from(&p.hits);
+                p.refine = Some(String::new())
+            });
+            set_edit(h, "");
+        } else if PANEL.with_borrow(|p| p.overlay.is_none() && p.refine.is_some()) {
+            back(h);
+        }
+        return true;
+    }
+    if !alt && ctrl && !shift && matches!(key, VK_HOME | VK_END) {
+        PANEL.with_borrow_mut(|p| {
+            p.navigate(if key == VK_HOME {
+                isize::MIN
+            } else {
+                isize::MAX
+            })
+        });
+        refresh(h);
+        return true;
+    }
+    if !alt && key == VK_G && ctrl {
+        PANEL.with_borrow_mut(|p| {
+            if p.overlay.is_none() && !sorted_query(&p.query.raw) {
+                let tool = p
+                    .hits
+                    .get(p.selected)
+                    .filter(|_| !p.tools.is_empty())
+                    .map(|h| h.index);
+                p.grouped = !p.grouped;
+                p.locked = !p.hits.is_empty();
+                p.search();
+                if let Some(index) = tool
+                    && let Some(n) = p.hits.iter().position(|h| h.index == index)
+                {
+                    p.navigate(n as isize - p.selected as isize)
+                }
+            }
+        });
+        refresh(h);
+        return true;
+    }
+    if (key == VK_RETURN && ctrl || key == VK_F3)
         && !alt
         && !shift
         && let Some(Action::Text(text)) = PANEL.with_borrow(|p| {
@@ -1514,10 +1640,16 @@ pub unsafe fn key(h: HWND, key: u16, alt: bool) -> bool {
         menu(h, None);
         return true;
     }
-    if !alt && GetKeyState(VK_CONTROL as i32) < 0 && matches!(key, VK_C | VK_E | VK_D) {
+    if !alt && ctrl && matches!(key, VK_C | VK_E | VK_D) {
         let action = PANEL.with_borrow(|p| {
             if p.overlay.is_some() {
                 return None;
+            }
+            if key == VK_D
+                && !shift
+                && let Some(app) = p.query_favorite(p.selected)
+            {
+                return Some(Action::Favorite(app));
             }
             let Action::Open(app) = p.action(p.selected)? else {
                 return None;
@@ -1529,7 +1661,7 @@ pub unsafe fn key(h: HWND, key: u16, alt: bool) -> bool {
             return true;
         }
     }
-    if !alt && GetKeyState(VK_CONTROL as i32) < 0 && matches!(key, VK_D | VK_DELETE) {
+    if !alt && ctrl && matches!(key, VK_D | VK_DELETE) {
         let clip = PANEL.with_borrow(|p| {
             if p.overlay.is_none() && crate::core::arguments(&p.query.raw, ":clip").is_some() {
                 p.action(p.selected)
@@ -1542,7 +1674,7 @@ pub unsafe fn key(h: HWND, key: u16, alt: bool) -> bool {
             return true;
         }
     }
-    if !alt && GetKeyState(VK_CONTROL as i32) < 0 && matches!(key, VK_RIGHT | VK_UP) {
+    if !alt && ctrl && matches!(key, VK_RIGHT | VK_UP) {
         let next = PANEL.with_borrow(|p| {
             if p.overlay.is_some() {
                 return None;
@@ -1598,13 +1730,14 @@ pub unsafe fn key(h: HWND, key: u16, alt: bool) -> bool {
         refresh(h);
         return true;
     }
-    if !alt && key == VK_H && GetKeyState(VK_CONTROL as i32) < 0 {
+    if !alt && key == VK_H && ctrl {
         history(h);
         return true;
     }
     if !alt && key == VK_F6 {
         PANEL.with_borrow_mut(|p| {
             p.records.toggle();
+            p.recall = None;
             if p.query.raw.trim().is_empty() {
                 p.search()
             }
@@ -1629,14 +1762,26 @@ pub unsafe fn key(h: HWND, key: u16, alt: bool) -> bool {
         }
         return true;
     }
-    if !alt
-        && ((key == VK_RETURN && GetKeyState(VK_SHIFT as i32) < 0)
-            || (key == VK_O && GetKeyState(VK_CONTROL as i32) < 0))
-    {
+    if !alt && ((key == VK_RETURN && shift) || (matches!(key, VK_O | VK_K) && ctrl)) {
         menu(h, None);
         return true;
     }
     if alt {
+        if matches!(key, VK_UP | VK_DOWN) {
+            let state = PANEL.with_borrow(|p| p.history_step(key == VK_UP));
+            if let Some((q, cursor)) = state {
+                input(h, &q);
+                PANEL.with_borrow_mut(|p| p.recall = cursor);
+            }
+            return true;
+        }
+        if key == VK_LEFT {
+            return back(h);
+        }
+        if key == VK_RIGHT {
+            menu(h, None);
+            return true;
+        }
         if (49..=57).contains(&key) {
             if let Some(action) = PANEL.with_borrow(|p| p.action(p.shortcut_row(key)?)) {
                 execute(h, Some(action));
@@ -1646,6 +1791,16 @@ pub unsafe fn key(h: HWND, key: u16, alt: bool) -> bool {
         return false;
     }
     match key {
+        VK_F4 => {
+            PANEL.with_borrow_mut(|p| {
+                if p.overlay.is_none() {
+                    p.compact = !p.compact;
+                    p.navigate(0);
+                    p.top = p.top.min(p.hits.len().saturating_sub(p.rows()))
+                }
+            });
+            refresh(h)
+        }
         VK_RETURN => execute(h, PANEL.with_borrow(|p| p.action(p.selected))),
         VK_F5 => execute(h, Some(Action::Rebuild)),
         VK_F2 => {
@@ -1665,10 +1820,13 @@ pub unsafe fn key(h: HWND, key: u16, alt: bool) -> bool {
             });
             refresh(h)
         }
-        VK_TAB | VK_UP | VK_DOWN | VK_NEXT | VK_PRIOR => {
+        VK_TAB => {
+            PANEL.with_borrow_mut(|p| p.tab(shift));
+            refresh(h)
+        }
+        VK_UP | VK_DOWN | VK_NEXT | VK_PRIOR => {
             let delta = match key {
                 VK_UP => -1,
-                VK_TAB if GetKeyState(VK_SHIFT as i32) < 0 => -1,
                 VK_NEXT => PANEL.with_borrow(|p| p.rows() as isize),
                 VK_PRIOR => -(PANEL.with_borrow(|p| p.rows() as isize)),
                 _ => 1,
@@ -1724,6 +1882,7 @@ fn argument_mode() {
 #[test]
 fn home_order() {
     let mut p = Panel::default();
+    p.cfg.home_mode = 0;
     p.records.launched("a", "A", "First");
     p.records.launched("", "B", "Last");
     p.records.favorite("A".into(), "First".into());
@@ -1731,6 +1890,13 @@ fn home_order() {
     assert_eq!(p.hits.len(), 2);
     assert_eq!(p.rows_data[0].name, "Last");
     assert_eq!(p.records.recent, ["a"]);
+    p.cfg.home_mode = 1;
+    p.search();
+    assert!(p.hits.is_empty());
+    p.cfg.home_mode = 2;
+    p.search();
+    assert_eq!(p.hits.len(), 1);
+    p.cfg.home_mode = 0;
     p.records.toggle();
     p.search();
     assert_eq!(p.hits.len(), 1);
@@ -1794,6 +1960,7 @@ fn launch_fixtures() {
     ))
 }
 pub unsafe fn cancel(h: HWND) {
+    drag_cancel();
     KillTimer(h, 94);
     PANEL.with_borrow_mut(|p| {
         p.deadline = None;
@@ -1805,8 +1972,11 @@ pub unsafe fn cancel(h: HWND) {
         p.wheel_delta = 0;
         p.pointer = None;
     });
-    if PANEL.with_borrow(|p| p.entering_args()) {
-        PANEL.with_borrow_mut(|p| p.overlay = None);
+    if PANEL.with_borrow(|p| p.entering_args() || (p.refine.is_some() && p.cfg.mode == 2)) {
+        PANEL.with_borrow_mut(|p| {
+            p.overlay = None;
+            p.refine = None
+        });
         SetWindowTextW(GetDlgItem(h, 100), w!(""));
     }
 }
@@ -1885,6 +2055,14 @@ fn failure() {
     PANEL.with_borrow_mut(|p| p.error = "操作失败，请检查路径".into())
 }
 unsafe fn input(h: HWND, text: &str) {
+    PANEL.with_borrow_mut(|p| {
+        if p.overlay.is_none() {
+            p.refine = None
+        }
+    });
+    set_edit(h, text)
+}
+unsafe fn set_edit(h: HWND, text: &str) {
     let edit = GetDlgItem(h, 100);
     let wide: Vec<u16> = text.encode_utf16().chain([0]).collect();
     SetWindowTextW(edit, wide.as_ptr());
@@ -1893,27 +2071,58 @@ unsafe fn input(h: HWND, text: &str) {
     SendMessageW(edit, 0xb1, 0, -1);
 }
 pub unsafe fn back(h: HWND) -> bool {
-    let old = PANEL.with_borrow_mut(|p| p.overlay.take());
-    if let Some(o) = old {
-        input(h, &o.raw);
-        PANEL.with_borrow_mut(|p| {
-            p.files = o.files;
-            p.search();
-            if let Some(n) = p
+    let state = PANEL.with_borrow_mut(|p| {
+        let (raw, files, selected, filter) = if let Some(o) = p.overlay.take() {
+            (o.raw, o.files, Some(o.selected), p.refine.take())
+        } else {
+            p.refine.take()?;
+            let selected = p
                 .hits
-                .iter()
-                .position(|hit| p.rows_data[hit.index].id == o.selected || matches!(p.tools.get(hit.index),Some(Action::Open(app)) if app.id==o.selected))
-            {
-                p.selected = n;
-                p.top = n.saturating_sub(p.rows() - 1);
-                p.locked = true
-            }
-        });
-        refresh(h);
-        true
-    } else {
-        false
+                .get(p.selected)
+                .map(|h| p.rows_data[h.index].id.clone());
+            (
+                p.query.raw.clone(),
+                std::mem::take(&mut p.files),
+                selected,
+                None,
+            )
+        };
+        Some((
+            raw,
+            files,
+            selected,
+            filter,
+            std::mem::take(&mut p.external),
+        ))
+    });
+    let Some((raw, files, selected, filter, external)) = state else {
+        return false;
+    };
+    input(h, &raw);
+    PANEL.with_borrow_mut(|p| {
+        p.files = files;
+        p.external = external;
+        p.refine = filter.clone();
+        p.search()
+    });
+    if let Some(s) = filter {
+        set_edit(h, &s)
     }
+    PANEL.with_borrow_mut(|p| {
+        if let Some(id) = selected
+            && !id.is_empty()
+            && let Some(n) = p.hits.iter().position(|hit| {
+                p.rows_data[hit.index].id == id
+                    || matches!(p.tools.get(hit.index),Some(Action::Open(app)) if app.id==id)
+            })
+        {
+            p.selected = n;
+            p.top = n.saturating_sub(p.rows() - 1);
+            p.locked = true;
+        }
+    });
+    refresh(h);
+    true
 }
 pub unsafe fn menu(h: HWND, mouse: Option<isize>) {
     let overlay = PANEL.with_borrow(|p| {
@@ -1925,6 +2134,9 @@ pub unsafe fn menu(h: HWND, mouse: Option<isize>) {
         } else {
             p.selected
         };
+        if p.hits.is_empty() || !p.error.is_empty() {
+            return p.tool_menu(n);
+        }
         if crate::core::arguments(&p.query.raw, ":clip").is_some() {
             let Action::Text(s) = p.action(n)? else {
                 return None;
@@ -1963,26 +2175,8 @@ pub unsafe fn menu(h: HWND, mouse: Option<isize>) {
                 ],
             });
         }
-        if let Action::Cmd(cmd, false) = p.action(n)? {
-            let entries = ["运行 / Run", "以管理员身份运行 / Run as administrator"]
-                .into_iter()
-                .map(|s| App {
-                    name: s.into(),
-                    id: cmd.clone(),
-                    source: Source::File,
-                    alias: String::new(),
-                })
-                .collect();
-            return Some(Overlay {
-                files: vec![],
-                raw: p.query.raw.clone(),
-                selected: String::new(),
-                entries,
-                actions: vec![Action::Cmd(cmd.clone(), false), Action::Cmd(cmd, true)],
-            });
-        }
-        let Action::Open(app) = p.action(n)? else {
-            return None;
+        let Some(Action::Open(app)) = p.action(n) else {
+            return p.tool_menu(n);
         };
         let en = p.cfg.english;
         let mut options = vec![(if en { "Open" } else { "打开" }, Action::Open(app.clone()))];
@@ -2247,7 +2441,12 @@ unsafe fn history(h: HWND) {
                 (
                     App {
                         name: q.clone(),
-                        id: "历史查询 · 回车恢复".into(),
+                        id: if p.cfg.english {
+                            "History · Enter to restore"
+                        } else {
+                            "历史查询 · 回车恢复"
+                        }
+                        .into(),
                         alias: String::new(),
                         source: Source::File,
                     },
@@ -2386,6 +2585,21 @@ fn history_and_pin() {
             );
             p.navigate(1);
         });
+        assert!(key_with_modifiers(h, VK_F, false, false, true));
+        set_edit(h, "file2");
+        PANEL.with_borrow(|p| assert_eq!(p.hits.len(), 1));
+        assert!(key_with_modifiers(h, VK_K, false, false, true));
+        assert!(back(h));
+        PANEL.with_borrow(|p| {
+            assert_eq!(p.refine.as_deref(), Some("file2"));
+            assert_eq!(p.hits.len(), 1)
+        });
+        assert!(back(h));
+        PANEL.with_borrow(|p| {
+            assert_eq!(p.query.raw, "first");
+            assert_eq!(p.hits.len(), 2)
+        });
+        assert!(key_with_modifiers(h, VK_END, false, false, true));
         menu(h, None);
         assert!(PANEL.with_borrow(|p| matches!(p.action(4),Some(Action::Text(s)) if s=="file2")));
         let pin = PANEL.with_borrow(|p| p.action(3));
@@ -2522,6 +2736,8 @@ pub fn clear_history(clipboard: bool, ranking: bool) {
             let raw = p.overlay.as_ref().map_or(&p.query.raw, |o| &o.raw);
             if crate::core::arguments(raw, ":clip").is_some() {
                 p.overlay = None;
+                p.refine = None;
+                p.candidates.clear();
                 p.tools.clear();
                 p.hits.clear();
                 p.rows_data.clear();
@@ -2529,6 +2745,7 @@ pub fn clear_history(clipboard: bool, ranking: bool) {
         } else if ranking {
             p.records.clear_ranking()
         } else {
+            p.recall = None;
             p.records.clear_history()
         }
     });
@@ -2549,6 +2766,7 @@ pub unsafe fn apply(h: HWND, c: crate::config::Config, logging: bool) {
         crate::plugins::reload();
         let reindex = p.cfg.search != c.search;
         p.cfg = c;
+        p.refine = None;
         p.save_clips();
         p.overlay = None;
         if logging == p.records.disabled {
@@ -2604,6 +2822,9 @@ pub mod bench {
             );
             p.cfg.files = false;
         });
+    }
+    pub fn file_error() -> Option<i32> {
+        PANEL.with_borrow(|p| p.file_error)
     }
     pub fn first_path() -> Option<String> {
         PANEL.with_borrow(|p| p.files.first().cloned())

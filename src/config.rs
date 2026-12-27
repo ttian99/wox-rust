@@ -22,6 +22,9 @@ pub struct Config {
     pub clip_minutes: u32,
     pub clip_exclude: String,
     pub rows: usize,
+    // Profiles from before P22 keep their recent + favorites view.
+    #[serde(default)]
+    pub home_mode: u8,
     pub pinyin: bool,
     pub search: crate::search::Options,
     pub mode: u8,
@@ -64,6 +67,7 @@ impl Default for Config {
             clip_minutes: 0,
             clip_exclude: String::new(),
             rows: 6,
+            home_mode: 1,
             pinyin: false,
             mode: 0,
             files: true,
@@ -207,6 +211,7 @@ impl Config {
             );
         }
         if self.version != 1
+            || self.home_mode > 2
             || !(1..=20).contains(&self.rows)
             || self.mode > 2
             || hotkey(&self.hotkey).is_none()
@@ -399,6 +404,8 @@ fn settings() {
     fs::write(&file, "\u{feff}{\"version\":1,\"rows\":7}").unwrap();
     let old = Config::load(&dir);
     assert_eq!(old.rows, 7);
+    assert_eq!(old.home_mode, 0);
+    assert_eq!(Config::default().home_mode, 1);
     assert!(old.plugins.is_empty());
     old.save(&dir).unwrap();
     fs::write(&file, "{").unwrap();

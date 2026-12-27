@@ -85,7 +85,7 @@ pub(super) unsafe fn footer_hint(h: HWND, missing: bool) {
 }
 const PAGES: [&[i32]; 9] = [
     &[
-        10, 11, 12, 20, 21, 22, 70, 71, 72, 73, 190, 191, 192, 193, 194, 195, 196, 197,
+        10, 11, 12, 20, 21, 22, 70, 71, 72, 73, 190, 191, 192, 193, 194, 195, 196, 197, 198,
     ],
     &[
         24, 25, 26, 27, 28, 29, 74, 200, 201, 202, 203, 204, 205, 206, 207, 271, 272, 273, 274,
@@ -471,6 +471,7 @@ unsafe fn populate(h: HWND, c: &Config) {
         (35, c.theme),
         (20, c.english as u8),
         (193, c.placement),
+        (198, c.home_mode),
     ] {
         SendDlgItemMessageW(h, id, CB_SETCURSEL, n as _, 0);
     }
@@ -878,6 +879,7 @@ unsafe fn read(h: HWND) -> Result<Config, String> {
             exclude: lines(&text(h, 33)),
         },
         hotkey: text(h, 10),
+        home_mode: SendDlgItemMessageW(h, 198, CB_GETCURSEL, 0, 0) as u8,
         rows: text(h, 11).trim().parse().unwrap_or(0),
         mode: SendDlgItemMessageW(h, 12, CB_GETCURSEL, 0, 0) as u8,
         english: SendDlgItemMessageW(h, 20, CB_GETCURSEL, 0, 0) == 1,
@@ -1134,12 +1136,12 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
             view::drop_dirs(h, a as _);
             0
         }
-        WM_MEASUREITEM if matches!(a, 12 | 20 | 35 | 193 | 90 | 110 | 130) => {
+        WM_MEASUREITEM if matches!(a, 12 | 20 | 35 | 193 | 198 | 90 | 110 | 130) => {
             let item = &mut *(b as *mut windows_sys::Win32::UI::Controls::MEASUREITEMSTRUCT);
             item.itemHeight = 32 * GetDpiForWindow(h) / 96;
             1
         }
-        WM_DRAWITEM if matches!(a, 12 | 20 | 35 | 193) => {
+        WM_DRAWITEM if matches!(a, 12 | 20 | 35 | 193 | 198) => {
             view::choice(&*(b as *const windows_sys::Win32::UI::Controls::DRAWITEMSTRUCT));
             1
         }
@@ -1283,7 +1285,9 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
         }
         WM_COMMAND => {
             let result = match a & 65535 {
-                12 | 20 | 35 | 193 if matches!((a >> 16) as u32, CBN_DROPDOWN | CBN_CLOSEUP) => {
+                12 | 20 | 35 | 193 | 198
+                    if matches!((a >> 16) as u32, CBN_DROPDOWN | CBN_CLOSEUP) =>
+                {
                     view::dropdown(b as HWND, (a >> 16) as u32 == CBN_DROPDOWN);
                     Ok(())
                 }
@@ -1761,6 +1765,17 @@ pub unsafe fn show(owner: HWND) {
             394,
             vec!["简体中文", "English"],
             c.english as usize,
+        ),
+        (
+            198,
+            312,
+            354,
+            vec![
+                label("首页 · 常用与收藏", "Home · Recent + favorites"),
+                label("首页 · 极简", "Home · Minimal"),
+                label("首页 · 自定义收藏", "Home · Favorites only"),
+            ],
+            c.home_mode as usize,
         ),
         (
             193,
@@ -2866,6 +2881,10 @@ fn preferences_roundtrip() {
         cycle_page(h, false);
         assert_eq!(text(h, 61), text(h, 40));
         let original = panel::config().0;
+        for mode in [0, 2, 1, original.home_mode] {
+            SendDlgItemMessageW(h, 198, CB_SETCURSEL, mode as _, 0);
+            assert_eq!(read(h).unwrap().home_mode, mode);
+        }
         SetDlgItemTextW(h, 276, w!("浏览器 = Chrome | Edge"));
         assert_eq!(
             read(h).unwrap().search.synonyms["浏览器"],

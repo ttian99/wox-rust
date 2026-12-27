@@ -55,7 +55,7 @@ pub(super) unsafe fn fonts(h: HWND) {
             _ => body,
         };
         SendDlgItemMessageW(h, id, WM_SETFONT, font as _, 1);
-        if matches!(id, 12 | 20 | 35 | 193) {
+        if matches!(id, 12 | 20 | 35 | 193 | 198) {
             SendDlgItemMessageW(h, id, CB_SETITEMHEIGHT, 0, (32 * d / 96) as _);
             SendDlgItemMessageW(h, id, CB_SETITEMHEIGHT, usize::MAX, (26 * d / 96) as _);
         }

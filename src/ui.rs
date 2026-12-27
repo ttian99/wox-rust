@@ -145,12 +145,49 @@ unsafe fn corners(h: HWND) {
         InvalidateRect(h, null(), 0);
     }
 }
+unsafe fn contrast_palette() -> Option<Colors> {
+    use windows_sys::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
+    let mut state: HIGHCONTRASTW = zeroed();
+    state.cbSize = size_of::<HIGHCONTRASTW>() as u32;
+    if SystemParametersInfoW(
+        SPI_GETHIGHCONTRAST,
+        state.cbSize,
+        (&mut state as *mut HIGHCONTRASTW).cast(),
+        0,
+    ) == 0
+        || state.dwFlags & HCF_HIGHCONTRASTON == 0
+    {
+        return None;
+    }
+    let bg = GetSysColor(COLOR_WINDOW);
+    let text = GetSysColor(COLOR_WINDOWTEXT);
+    let selection = GetSysColor(COLOR_HIGHLIGHT);
+    let active = GetSysColor(COLOR_HIGHLIGHTTEXT);
+    Some(Colors {
+        bg,
+        input: bg,
+        side: bg,
+        text,
+        query: text,
+        edge: text,
+        muted: text,
+        subtitle: text,
+        accent: text,
+        selection,
+        active,
+        highlight: active,
+        blur: false,
+    })
+}
 pub(crate) unsafe fn update_theme(h: HWND) {
     NATIVE_CORNERS.set(None);
     use windows_sys::Win32::Graphics::Dwm::*;
-    apply_opacity(h);
-    let mut c = crate::panel::appearance(|cfg| {
-        crate::themes::preview(palette(cfg.theme), &cfg.colors, 100, 0)
+    let contrast = contrast_palette();
+    apply_opacity(h, contrast.is_some());
+    let mut c = contrast.unwrap_or_else(|| {
+        crate::panel::appearance(|cfg| {
+            crate::themes::preview(palette(cfg.theme), &cfg.colors, 100, 0)
+        })
     });
     // Layered windows use the user's whole-window opacity instead of a backdrop.
     let blur = c.blur && crate::panel::appearance(|cfg| cfg.opacity == 100);
@@ -204,8 +241,12 @@ fn contrast() {
         }
     }
 }
-unsafe fn apply_opacity(h: HWND) {
-    let opacity = crate::panel::appearance(|cfg| cfg.opacity);
+unsafe fn apply_opacity(h: HWND, contrast: bool) {
+    let opacity = if contrast {
+        100
+    } else {
+        crate::panel::appearance(|cfg| cfg.opacity)
+    };
     let style = GetWindowLongW(h, GWL_EXSTYLE) as u32;
     if opacity < 100 {
         SetWindowLongW(h, GWL_EXSTYLE, (style | WS_EX_LAYERED) as _);
@@ -920,6 +961,9 @@ unsafe extern "system" fn input_proc(
     _: usize,
     _: usize,
 ) -> isize {
+    if matches!(msg, WM_SETFOCUS | WM_KILLFOCUS) {
+        InvalidateRect(GetParent(edit), null(), 0);
+    }
     if msg == WM_CONTEXTMENU {
         let mut pt = POINT {
             x: b as i16 as i32,

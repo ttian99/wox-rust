@@ -2,6 +2,55 @@ use super::*;
 
 impl Panel {
     pub(super) fn search(&mut self) {
+        self.collect_results();
+        if self.overlay.is_none() {
+            if self.refine.is_some() {
+                self.candidates.clone_from(&self.hits)
+            } else {
+                self.candidates.clear()
+            }
+        }
+        self.filter_results()
+    }
+    pub(super) fn filter_results(&mut self) {
+        if self.overlay.is_none()
+            && let Some(filter) = &self.refine
+            && !filter.trim().is_empty()
+        {
+            let selected = self.hits.get(self.selected).map(|h| h.index);
+            let lower = filter.to_lowercase();
+            self.hits.retain(|hit| {
+                let app = &self.rows_data[hit.index];
+                let name = app.name.to_lowercase();
+                let detail = app.id.to_lowercase();
+                lower
+                    .split_whitespace()
+                    .all(|term| name.contains(term) || detail.contains(term))
+            });
+            self.selected = if self.locked {
+                self.hits
+                    .iter()
+                    .position(|h| Some(h.index) == selected)
+                    .unwrap_or_default()
+            } else {
+                0
+            };
+            self.top = self.selected.saturating_sub(self.rows() - 1);
+        }
+        if self.grouped && self.overlay.is_none() && !sorted_query(&self.query.raw) {
+            let selected = self.hits.get(self.selected).map(|hit| hit.index);
+            let mut hits = std::mem::take(&mut self.hits);
+            hits.sort_by_key(|hit| self.category(hit.index));
+            self.hits = hits;
+            if self.locked
+                && let Some(pos) = self.hits.iter().position(|h| Some(h.index) == selected)
+            {
+                self.selected = pos;
+                self.top = pos.saturating_sub(self.rows() - 1);
+            }
+        }
+    }
+    fn collect_results(&mut self) {
         self.hover = None;
         if let Some(o) = &self.overlay {
             if let [Action::RunArgs(app)] = o.actions.as_slice() {

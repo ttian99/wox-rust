@@ -14,7 +14,7 @@ pub struct App {
     pub source: Source,
     pub alias: String,
 }
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Hit {
     pub reason: &'static str,
     pub personalized: bool,

@@ -110,7 +110,13 @@ fn stability() {
                 SetWindowTextW(e, w!("ext:pdf"));
                 wait(h, false);
                 file = t.elapsed().as_micros().to_string();
-                assert!(bench::status().2 > 0, "no files");
+                if bench::status().2 == 0 {
+                    let error = bench::file_error();
+                    // Release the test window and writer before unwinding the UI thread.
+                    DestroyWindow(h);
+                    panel::shutdown();
+                    panic!("no files at cycle={n}, file_us={file}, lookup_error={error:?}");
+                }
                 bench::enable(false);
             }
             SetWindowTextW(e, w!(""));
