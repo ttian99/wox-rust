@@ -176,7 +176,19 @@ pub(super) unsafe fn execute(h: HWND, a: Option<Action>) {
         Some(Action::Snippet(name, paste)) => {
             let item = PANEL.with_borrow(|p| p.snippets.as_ref()?.get(&name));
             let exclude = appearance(|cfg| cfg.clip_exclude.clone());
+            let private = item
+                .as_ref()
+                .is_some_and(|i| i.sensitive || i.body.contains("{{clipboard}}"));
             if let Some(body) = item.and_then(|item| item.render(&exclude)) {
+                if private && !paste {
+                    if private_clipboard(h, &body) {
+                        back(h);
+                        ShowWindow(h, SW_HIDE);
+                    } else {
+                        failure()
+                    }
+                    return;
+                }
                 execute(
                     h,
                     Some(if paste {

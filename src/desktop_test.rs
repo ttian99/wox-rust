@@ -718,7 +718,16 @@ fn preview_stress() {
 fn workflow_hotkey() {
     unsafe {
         let (h, edit) = create_window_class(w!("WoxFlowTest"));
-        panel::flow::hotkey_fixture(h);
+        let (mods, key) = panel::flow::hotkey_fixture(h);
+        panel::flow::unbind(h);
+        assert_ne!(RegisterHotKey(h, 777, mods, key), 0);
+        panel::flow::bind(h);
+        assert!(panel::flow::hotkey(300).is_none());
+        UnregisterHotKey(h, 777);
+        for (msg, code) in [(WM_WTSSESSION_CHANGE, 8), (WM_POWERBROADCAST, 18)] {
+            SendMessageW(h, msg, code, 0);
+            assert_eq!(panel::flow::hotkey(300).as_deref(), Some("开发"));
+        }
         SendMessageW(h, WM_HOTKEY, 300, 0);
         let mut data = [0; 32];
         let n = GetWindowTextW(edit, data.as_mut_ptr(), 32);
@@ -726,6 +735,33 @@ fn workflow_hotkey() {
         assert_eq!(bench::status().2, 1);
         panel::flow::unbind(h);
         assert!(panel::flow::hotkey(300).is_none());
+        DestroyWindow(h);
+        panel::shutdown()
+    }
+}
+
+#[test]
+fn p251_render() {
+    unsafe {
+        let (h, e) = create_window_class(w!("WoxP251Render"));
+        SetWindowPos(
+            h,
+            null_mut(),
+            -30000,
+            -30000,
+            800,
+            146,
+            SWP_NOACTIVATE | SWP_NOZORDER,
+        );
+        bench::p251_fixture();
+        COLORS.set(LIGHT);
+        SetWindowTextW(e, w!(":clip "));
+        assert_eq!(bench::status().2, 4);
+        snapshot(h, "p251-clips");
+        COLORS.set(DARK);
+        SetWindowTextW(e, w!(":flow /开发"));
+        assert!(bench::status().2 >= 8);
+        snapshot(h, "p251-flow");
         DestroyWindow(h);
         panel::shutdown()
     }

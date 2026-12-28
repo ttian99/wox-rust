@@ -29,7 +29,7 @@ fn program_arguments() {
     assert!(program("x.cmd", &[]).is_err())
 }
 
-fn open_target(target: &str, folder: bool) -> Result<()> {
+fn open_target(target: &str, folder: bool, control: &Control) -> Result<()> {
     use windows_sys::{
         Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
         core::w,
@@ -42,6 +42,7 @@ fn open_target(target: &str, folder: bool) -> Result<()> {
     if invalid {
         return Err("目录不存在或网址无效".into());
     }
+    control.check()?;
     let wide: Vec<_> = target.encode_utf16().chain([0]).collect();
     use windows_sys::Win32::System::Com::{
         COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize,
@@ -77,9 +78,9 @@ fn destinations() {
         "https://name@example.org",
         "https://a/ a",
     ] {
-        assert!(open_target(url, false).is_err())
+        assert!(open_target(url, false, &Control::new()).is_err())
     }
-    assert!(open_target("relative", true).is_err())
+    assert!(open_target("relative", true, &Control::new()).is_err())
 }
 
 use std::{
@@ -149,7 +150,8 @@ fn conditions() {
 }
 
 pub struct Run {
-    locks: Arc<Vec<fs::File>>,
+    script_running: bool,
+    locks: Arc<Vec<ScriptLock>>,
     control: Control,
     steps: std::vec::IntoIter<Step>,
     total: usize,
@@ -161,8 +163,9 @@ impl Drop for Run {
     }
 }
 impl Run {
-    pub fn start(plan: Flow, locks: Vec<fs::File>) -> Self {
+    pub fn start(plan: Flow, locks: Vec<ScriptLock>) -> Self {
         Self {
+            script_running: false,
             locks: Arc::new(locks),
             control: Control::new(),
             total: plan.steps.len(),
@@ -177,6 +180,10 @@ impl Run {
         self.control.stop.store(true, Ordering::Release)
     }
     pub fn advance(&mut self, copy: impl FnOnce(&str) -> bool) -> Result<bool> {
+        // Keep the run slot until a cancelled script has closed its job.
+        if self.script_running && self.task.as_ref().is_some_and(|t| !t.is_finished()) {
+            return Ok(false);
+        }
         self.control.check()?;
         if let Some(task) = &self.task {
             if !task.is_finished() {
@@ -187,6 +194,7 @@ impl Run {
         let Some(step) = self.steps.next() else {
             return Ok(true);
         };
+        self.script_running = matches!(step, Step::Script { .. });
         if let Step::Text { text } = step {
             if !copy(&text) {
                 return Err("剪贴板被占用".into());
@@ -206,14 +214,14 @@ impl Run {
                                 cmd.spawn().map_err(|_| "程序启动失败")?;
                                 Ok(())
                             }
-                            Step::Url { url } => open_target(&url, false),
-                            Step::Folder { path } => open_target(&path, true),
+                            Step::Url { url } => open_target(&url, false, &control),
+                            Step::Folder { path } => open_target(&path, true, &control),
                             Step::Delay { ms } => control.wait(ms, None),
                             Step::Wait { path, ms, absent } => {
                                 control.wait(ms, Some((&path, absent)))
                             }
                             Step::Script { path, args } => {
-                                if locks.is_empty() {
+                                if !locks.iter().any(|lock| lock.matches(&path, &args)) {
                                     Err("脚本未授权".into())
                                 } else {
                                     script(&path, args, &control)
@@ -259,12 +267,48 @@ fn sequence() {
     assert!(run.advance(|_| panic!()).is_err())
 }
 
+pub struct ScriptLock {
+    file: fs::File,
+    path: String,
+    args: Vec<String>,
+}
+impl ScriptLock {
+    fn matches(&self, path: &str, args: &[String]) -> bool {
+        if self.path != path || self.args != args {
+            return false;
+        }
+        let Ok(now) = fs::File::open(path) else {
+            return false;
+        };
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{
+            BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+        };
+        let identity = |f: &fs::File| unsafe {
+            let mut info: BY_HANDLE_FILE_INFORMATION = std::mem::zeroed();
+            (GetFileInformationByHandle(f.as_raw_handle(), &mut info) != 0).then_some((
+                info.dwVolumeSerialNumber,
+                info.nFileIndexHigh,
+                info.nFileIndexLow,
+            ))
+        };
+        identity(&self.file).is_some_and(|id| Some(id) == identity(&now))
+    }
+}
 impl Flow {
-    pub fn lock_scripts(&self) -> Result<Vec<fs::File>> {
+    pub fn lock_scripts(&self) -> Result<Vec<ScriptLock>> {
         use std::os::windows::fs::OpenOptionsExt;
         let mut files = vec![];
         for s in &self.steps {
-            if let Step::Script { path, .. } = s {
+            if let Step::Script { path, args } = s {
+                use std::os::windows::fs::MetadataExt;
+                if !s.valid()
+                    || Path::new(path).ancestors().any(|part| {
+                        !fs::symlink_metadata(part).is_ok_and(|m| m.file_attributes() & 0x400 == 0)
+                    })
+                {
+                    return Err("脚本必须位于普通本机路径，不支持重解析点".into());
+                }
                 let file = fs::File::options()
                     .read(true)
                     .share_mode(1)
@@ -274,7 +318,11 @@ impl Flow {
                 if !meta.is_file() || meta.len() > 1048576 {
                     return Err("脚本必须是 1 MiB 内的本地文件".into());
                 }
-                files.push(file)
+                files.push(ScriptLock {
+                    file,
+                    path: path.clone(),
+                    args: args.clone(),
+                })
             }
         }
         Ok(files)
@@ -302,6 +350,7 @@ Remove-Item Env:WOX_FLOW_SCRIPT,Env:WOX_FLOW_ARGS
 & $target @argv
 if (-not $?) {exit 1}
 if ($LASTEXITCODE) {exit $LASTEXITCODE}"#;
+    control.check()?;
     let json =
         serde_json::to_string(&serde_json::json!({"values":args})).map_err(|_| "参数无效")?;
     let mut child = Command::new(Path::new(&system).join(r"WindowsPowerShell\v1.0\powershell.exe"))
@@ -395,6 +444,9 @@ fn script_fixture() {
         args: vec![],
     }];
     let locks = flow.lock_scripts().unwrap();
+    assert!(locks[0].matches(path.to_str().unwrap(), &[]));
+    assert!(!locks[0].matches(path.to_str().unwrap(), &["different".into()]));
+    assert!(fs::rename(&path, path.with_extension("replaced")).is_err());
     assert!(fs::OpenOptions::new().write(true).open(&path).is_err());
     let result = script(
         path.to_str().unwrap(),
@@ -404,4 +456,66 @@ fn script_fixture() {
     drop(locks);
     fs::remove_file(path).unwrap();
     result.unwrap()
+}
+
+#[test]
+fn recovery() {
+    let mut flow = sample().flows.remove(0);
+    flow.steps = vec![
+        Step::Text { text: "one".into() },
+        Step::Text { text: "two".into() },
+    ];
+    let mut run = Run::start(flow.clone(), vec![]);
+    run.control.deadline = Instant::now();
+    assert!(run.advance(|_| panic!()).is_err());
+    let mut fail = Run::start(flow.clone(), vec![]);
+    assert!(fail.advance(|_| false).is_err());
+    drop(fail);
+    let mut retry = Run::start(flow, vec![]);
+    assert!(!retry.advance(|_| true).unwrap());
+    retry.cancel();
+    assert!(retry.advance(|_| panic!()).is_err())
+}
+#[test]
+#[ignore = "controlled script timeout and cancellation"]
+fn stop_fixture() {
+    let path = std::env::temp_dir().join(format!("wox-wait-{}.ps1", std::process::id()));
+    use std::io::Write;
+    fs::File::create_new(&path)
+        .unwrap()
+        .write_all(b"Start-Sleep -Seconds 15\r\n")
+        .unwrap();
+    for cancel in [true, false] {
+        let mut flow = sample().flows.remove(0);
+        flow.steps = vec![
+            Step::Script {
+                path: path.to_string_lossy().into_owned(),
+                args: vec![],
+            },
+            Step::Text {
+                text: "unreachable".into(),
+            },
+        ];
+        let locks = flow.lock_scripts().unwrap();
+        let mut run = Run::start(flow, locks);
+        let start = Instant::now();
+        run.control.deadline = start + Duration::from_millis(1100);
+        run.advance(|_| panic!()).unwrap();
+        std::thread::sleep(Duration::from_millis(600));
+        if cancel {
+            run.cancel()
+        }
+        loop {
+            match run.advance(|_| panic!()) {
+                Ok(false) => std::thread::sleep(Duration::from_millis(15)),
+                r => {
+                    let e = r.unwrap_err();
+                    assert!(e.contains(if cancel { "取消" } else { "超过" }));
+                    break;
+                }
+            }
+            assert!(start.elapsed() < Duration::from_secs(5));
+        }
+    }
+    fs::remove_file(path).unwrap()
 }

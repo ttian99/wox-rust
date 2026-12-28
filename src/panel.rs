@@ -26,6 +26,7 @@ struct Panel {
     hover: Option<usize>,
     wheel_delta: i32,
     clips: crate::clips::History,
+    clip_sequence: u32,
     clips_dirty: bool,
     clips_paused: bool,
     run: Option<crate::workflow::Run>,
@@ -226,13 +227,15 @@ pub fn flush_clips() {
     });
 }
 pub fn clip_update(h: HWND) {
-    if PANEL.with_borrow(|p| p.cfg.clips && !p.clips_paused) {
+    let seq = unsafe { windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber() };
+    if PANEL.with_borrow(|p| p.cfg.clips && !p.clips_paused && (seq == 0 || seq != p.clip_sequence))
+    {
         if let Some(sample) = {
             let (exclude, files, limit) = PANEL.with_borrow(|p| {
                 (
                     p.cfg.clip_exclude.clone(),
                     p.cfg.clip_files,
-                    p.cfg.image_mb * 1_000_000 * usize::from(p.cfg.clip_images),
+                    p.clips.images(&p.cfg),
                 )
             });
             crate::clips::current(h, &exclude, limit, files)
@@ -241,6 +244,7 @@ pub fn clip_update(h: HWND) {
                 if p.clips_paused || !p.cfg.clips {
                     return;
                 }
+                p.clip_sequence = seq;
                 p.clips.capture(sample, &p.cfg);
                 // Bound the wait from the first copy even during a continuous burst.
                 if p.cfg.clip_store && !p.clips_dirty {
@@ -1518,7 +1522,7 @@ fn open(app: &App) -> bool {
 }
 mod actions;
 pub(crate) mod flow;
-pub(crate) use flow::save_flow;
+pub(crate) use flow::{save_flow, save_step};
 pub(crate) mod files;
 mod navigation;
 mod preview;
@@ -2735,7 +2739,41 @@ pub(crate) unsafe fn clipboard(h: HWND, id: &str) -> bool {
         .collect();
     set_clipboard(h, 13, &data)
 }
+pub(crate) unsafe fn private_clipboard(h: HWND, text: &str) -> bool {
+    let bytes: Vec<_> = text
+        .encode_utf16()
+        .chain([0])
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    write_clipboard(h, 13, &bytes, true)
+}
+unsafe fn private_marker() -> bool {
+    use windows_sys::Win32::System::{DataExchange::*, Memory::*};
+    let fmt = RegisterClipboardFormatW(w!("ExcludeClipboardContentFromMonitorProcessing"));
+    if fmt == 0 {
+        return false;
+    }
+    let mem = GlobalAlloc(GMEM_MOVEABLE, 4);
+    if mem.is_null() {
+        return false;
+    }
+    let p = GlobalLock(mem);
+    if p.is_null() {
+        GlobalFree(mem);
+        return false;
+    }
+    p.cast::<u32>().write(1);
+    GlobalUnlock(mem);
+    if SetClipboardData(fmt, mem).is_null() {
+        GlobalFree(mem);
+        return false;
+    }
+    true
+}
 unsafe fn set_clipboard(h: HWND, format: u32, data: &[u8]) -> bool {
+    write_clipboard(h, format, data, false)
+}
+unsafe fn write_clipboard(h: HWND, format: u32, data: &[u8], private: bool) -> bool {
     use windows_sys::Win32::System::{DataExchange::*, Memory::*};
     let mem = GlobalAlloc(GMEM_MOVEABLE, data.len());
     if mem.is_null() {
@@ -2755,7 +2793,9 @@ unsafe fn set_clipboard(h: HWND, format: u32, data: &[u8]) -> bool {
             GlobalFree(mem);
             return false;
         }
-        let ok = EmptyClipboard() != 0 && !SetClipboardData(format, mem).is_null();
+        let ok = EmptyClipboard() != 0
+            && (!private || private_marker())
+            && !SetClipboardData(format, mem).is_null();
         CloseClipboard();
         if ok {
             return true;
@@ -3191,6 +3231,27 @@ pub mod bench {
     }
     pub fn cursor() -> (usize, Option<usize>) {
         PANEL.with_borrow(|p| (p.selected, p.hover))
+    }
+    pub fn p251_fixture() {
+        PANEL.with_borrow_mut(|p| {
+            p.cfg.clips = true;
+            for line in [
+                "git status --short",
+                "项目需求评审 · 周四 14:00",
+                "https://example.org/guide",
+                "版本发布前检查文档和截图",
+            ] {
+                p.clips.push(line.into())
+            }
+            p.clips.group("git status --short", "#code", 30);
+            p.clips.group("项目需求评审 · 周四 14:00", "#work", 30);
+            p.clips.toggle("版本发布前检查文档和截图".into());
+            p.clips.toggle("项目需求评审 · 周四 14:00".into());
+            let mut b: crate::workflow::Book =
+                serde_json::from_str(include_str!("../examples/workflows.json")).unwrap();
+            b.flows[1].enabled = true;
+            p.flows = Some(b);
+        })
     }
     pub fn clipboard_fixture() {
         PANEL.with_borrow_mut(|p| {

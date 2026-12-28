@@ -2,9 +2,11 @@ use super::*;
 use crate::plugins::package;
 use std::path::Path;
 
+use crate::workflow::Step;
 enum Target {
+    Step(usize, usize, Step),
     Review(std::rc::Rc<std::cell::Cell<bool>>),
-    Flow(usize, Option<usize>),
+    Flow(usize),
     Plugin(std::path::PathBuf),
     Snippet(Option<crate::snippets::Item>),
 }
@@ -27,7 +29,7 @@ unsafe extern "system" fn dialog_proc(h: HWND, msg: u32, a: usize, b: isize) -> 
             let row = r.bottom - scale(44);
             let font = if matches!(
                 editor.file,
-                Some(Target::Snippet(_) | Target::Flow(..) | Target::Review(_))
+                Some(Target::Snippet(_) | Target::Step(..) | Target::Flow(..) | Target::Review(_))
             ) {
                 use windows_sys::Win32::Graphics::Gdi::{DEFAULT_GUI_FONT, GetStockObject};
                 GetStockObject(DEFAULT_GUI_FONT) as isize
@@ -52,27 +54,32 @@ unsafe extern "system" fn dialog_proc(h: HWND, msg: u32, a: usize, b: isize) -> 
                 SendMessageW(child, WM_SETFONT, font as usize, 1);
                 child
             };
-            let edit = add(
-                10,
-                w!("EDIT"),
-                WS_BORDER
-                    | WS_VSCROLL
-                    | ES_MULTILINE as u32
-                    | ES_AUTOVSCROLL as u32
-                    | ES_WANTRETURN as u32
-                    | if matches!(editor.file, None | Some(Target::Review(_))) {
-                        ES_READONLY as u32
-                    } else {
-                        0
-                    },
-                pad,
-                pad,
-                r.right - 2 * pad,
-                row - 2 * pad,
-                "",
-            );
-            SendMessageW(edit, 0xc5, 262144, 0);
-            SetWindowTextW(edit, wide(&editor.body).as_ptr());
+            let edit = if let Some(Target::Step(_, _, step)) = &editor.file {
+                step_controls(h, step, row, font)
+            } else {
+                let edit = add(
+                    10,
+                    w!("EDIT"),
+                    WS_BORDER
+                        | WS_VSCROLL
+                        | ES_MULTILINE as u32
+                        | ES_AUTOVSCROLL as u32
+                        | ES_WANTRETURN as u32
+                        | if matches!(editor.file, None | Some(Target::Review(_))) {
+                            ES_READONLY as u32
+                        } else {
+                            0
+                        },
+                    pad,
+                    pad,
+                    r.right - 2 * pad,
+                    row - 2 * pad,
+                    "",
+                );
+                SendMessageW(edit, 0xc5, 262144, 0);
+                SetWindowTextW(edit, wide(&editor.body).as_ptr());
+                edit
+            };
             if let Some(Target::Snippet(old)) = &editor.file {
                 for (id, x, title, on) in [
                     (11, 12, "代码 / Code", old.as_ref().is_some_and(|x| x.code)),
@@ -126,7 +133,12 @@ unsafe extern "system" fn dialog_proc(h: HWND, msg: u32, a: usize, b: isize) -> 
             if AUTO.get() {
                 if matches!(
                     editor.file,
-                    Some(Target::Snippet(_) | Target::Review(_) | Target::Flow(..))
+                    Some(
+                        Target::Snippet(_)
+                            | Target::Review(_)
+                            | Target::Step(..)
+                            | Target::Flow(..)
+                    )
                 ) {
                     PostMessageW(h, WM_CLOSE, 0, 0);
                 } else if editor.file.is_some() {
@@ -147,7 +159,11 @@ unsafe extern "system" fn dialog_proc(h: HWND, msg: u32, a: usize, b: isize) -> 
                         confirmed.set(true);
                         Ok(())
                     }
-                    Target::Flow(i, j) => crate::panel::save_flow(*i, *j, &text(h, 10)),
+                    Target::Step(i, j, step) => {
+                        read_step(step, &text(h, 10), &text(h, 11), checked(h, 12))
+                            .and_then(|value| crate::panel::save_step(*i, *j, value))
+                    }
+                    Target::Flow(i) => crate::panel::save_flow(*i, &text(h, 10)),
                     Target::Plugin(path) => package::save_config(path, &text(h, 10)),
                     Target::Snippet(old) => crate::panel::save_snippet(
                         old.as_ref(),
@@ -323,7 +339,10 @@ fn editor_roundtrip() {
     }
     unsafe {
         snippet(null_mut(), None).unwrap();
-        flow(null_mut(), 0, None, "开发".into()).unwrap();
+        flow(null_mut(), 0, "开发".into()).unwrap();
+        for (_, value) in Step::templates() {
+            step(null_mut(), 0, 0, value).unwrap()
+        }
         assert!(!preview(null_mut(), "预览".into()).unwrap());
     };
     AUTO.set(false);
@@ -355,17 +374,13 @@ pub(crate) unsafe fn snippet(h: HWND, old: Option<crate::snippets::Item>) -> Res
     )
 }
 
-pub(crate) unsafe fn flow(h: HWND, i: usize, j: Option<usize>, body: String) -> Result<(), String> {
+pub(crate) unsafe fn flow(h: HWND, i: usize, body: String) -> Result<(), String> {
     show(
         h,
         Editor {
-            title: if j.is_none() {
-                "首行名称，次行快捷键（可留空） · 保存后禁用"
-            } else {
-                "编辑单步 JSON · 保存后禁用 · {{query}} 代表搜索参数"
-            },
+            title: "首行名称，次行快捷键（可留空） · 保存后禁用",
             body,
-            file: Some(Target::Flow(i, j)),
+            file: Some(Target::Flow(i)),
         },
     )
 }
@@ -380,4 +395,159 @@ pub(crate) unsafe fn preview(h: HWND, body: String) -> Result<bool, String> {
         },
     )?;
     Ok(confirmed.get())
+}
+
+pub(crate) unsafe fn step(h: HWND, i: usize, j: usize, value: Step) -> Result<(), String> {
+    show(
+        h,
+        Editor {
+            title: "工作流步骤 · 保存后需重新启用",
+            body: String::new(),
+            file: Some(Target::Step(i, j, value)),
+        },
+    )
+}
+fn fields(step: &Step) -> (&'static str, String, Option<(&'static str, String)>) {
+    match step {
+        Step::Program { path, args } | Step::Script { path, args } => (
+            if matches!(step, Step::Script { .. }) {
+                "脚本路径 (.ps1)"
+            } else {
+                "程序路径 (.exe)"
+            },
+            path.clone(),
+            Some(("参数 · 每行一个，含空格无需加引号", args.join("\r\n"))),
+        ),
+        Step::Folder { path } => ("目录路径", path.clone(), None),
+        Step::Url { url } => ("网址 (HTTP / HTTPS)", url.clone(), None),
+        Step::Text { text } => (
+            "复制到剪贴板的文本",
+            text.replace("\r\n", "\n").replace('\n', "\r\n"),
+            None,
+        ),
+        Step::Delay { ms } => ("延时毫秒 (1–30000)", ms.to_string(), None),
+        Step::Wait { path, ms, .. } => (
+            "等待的文件或目录",
+            path.clone(),
+            Some(("超时毫秒 (1–30000)", ms.to_string())),
+        ),
+    }
+}
+fn read_step(old: &Step, first: &str, second: &str, absent: bool) -> Result<Step, String> {
+    let mut s = old.clone();
+    let millis = |s: &str| {
+        s.trim()
+            .parse::<u32>()
+            .ok()
+            .filter(|m| (1..=30000).contains(m))
+            .ok_or("请输入 1–30000 毫秒")
+    };
+    match &mut s {
+        Step::Program { path, args } | Step::Script { path, args } => {
+            *path = first.trim().into();
+            if second != args.join("\r\n") {
+                *args = if second.is_empty() {
+                    vec![]
+                } else {
+                    second
+                        .replace("\r\n", "\n")
+                        .split('\n')
+                        .map(str::to_string)
+                        .collect()
+                }
+            }
+        }
+        Step::Folder { path } => *path = first.trim().into(),
+        Step::Url { url } => *url = first.trim().into(),
+        Step::Text { text } => *text = first.into(),
+        Step::Delay { ms } => *ms = millis(first)?,
+        Step::Wait {
+            path,
+            ms,
+            absent: flag,
+        } => {
+            *path = first.trim().into();
+            *ms = millis(second)?;
+            *flag = absent
+        }
+    }
+    Ok(s)
+}
+unsafe fn step_controls(h: HWND, step: &Step, row: i32, font: isize) -> HWND {
+    let mut rc = std::mem::zeroed();
+    GetClientRect(h, &mut rc);
+    let scale = |n| n * GetDpiForWindow(h) as i32 / 96;
+    let pad = scale(12);
+    let add = |id: usize, class, style, y, height, value: &str| {
+        let child = CreateWindowExW(
+            0,
+            class,
+            wide(value).as_ptr(),
+            WS_VISIBLE | WS_CHILD | style,
+            pad,
+            scale(y),
+            rc.right - 2 * pad,
+            height,
+            h,
+            id as _,
+            GetModuleHandleW(null()),
+            null(),
+        );
+        SendMessageW(child, WM_SETFONT, font as usize, 1);
+        child
+    };
+    let (label, value, extra) = fields(step);
+    let input = |id, y, multi: bool, value: &str| {
+        let style = WS_TABSTOP
+            | WS_BORDER
+            | if multi {
+                WS_VSCROLL | (ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN) as u32
+            } else {
+                ES_AUTOHSCROLL as u32
+            };
+        let height = if multi {
+            row - scale(y + 52)
+        } else {
+            scale(28)
+        };
+        let edit = add(id, w!("EDIT"), style, y, height, "");
+        SendMessageW(edit, 0xc5, 65536, 0);
+        SetWindowTextW(edit, wide(value).as_ptr());
+        edit
+    };
+    add(20, w!("STATIC"), 0, 10, scale(20), label);
+    let first = input(10, 34, matches!(step, Step::Text { .. }), &value);
+    if let Some((label, value)) = extra {
+        add(21, w!("STATIC"), 0, 74, scale(20), label);
+        input(11, 98, !matches!(step, Step::Wait { .. }), &value);
+        if let Step::Wait { absent, .. } = step {
+            add(
+                12,
+                w!("BUTTON"),
+                WS_TABSTOP | BS_AUTOCHECKBOX as u32,
+                138,
+                scale(26),
+                "等待路径消失（不勾选则等待出现）",
+            );
+            check(h, 12, *absent);
+        }
+    }
+    add(
+        22,
+        w!("STATIC"),
+        0,
+        row * 96 / GetDpiForWindow(h) as i32 - 40,
+        scale(36),
+        "参数与文本可用 {{query}}、{{1}}、{{date}}、{{time}}；程序和脚本路径固定。",
+    );
+    first
+}
+#[test]
+fn step_fields() {
+    for (_, step) in Step::templates() {
+        let (_, one, two) = fields(&step);
+        let next = read_step(&step, &one, &two.unwrap_or_default().1, false).unwrap();
+        assert_eq!(next, step)
+    }
+    assert!(read_step(&Step::Delay { ms: 1 }, "30001", "", false).is_err())
 }

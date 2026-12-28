@@ -5,6 +5,7 @@ use windows_sys::Win32::{Foundation::HGLOBAL, System::Memory::*};
 
 pub enum Sample {
     Text(String),
+    Repeat(String),
     Binary(u32, String, Vec<u8>),
 }
 type Payload = (u32, Arc<Vec<u8>>);
@@ -14,45 +15,79 @@ pub(super) struct Cache {
 }
 
 // Only uncompressed RGB DIBs. Do not retain padding beyond the bitmap.
+#[cfg(test)]
 fn dib(data: &[u8]) -> Option<Sample> {
-    if data.len() < 40 {
-        return None;
+    Images {
+        budget: usize::MAX,
+        pinned: 0,
+        items: vec![],
     }
-    let field = |i: usize| u32::from_le_bytes(data[i..i + 4].try_into().unwrap());
-    let header = field(0) as usize;
-    let width = field(4);
-    let height = (field(8) as i32).unsigned_abs();
-    let bits = u16::from_le_bytes([data[14], data[15]]);
-    if !matches!(header, 40 | 108 | 124)
-        || !(1..=32768).contains(&width)
-        || !(1..=32768).contains(&height)
-        || data[12..14] != [1, 0]
-        || !matches!(bits, 24 | 32)
-        || field(16) != 0
-        || field(32) != 0
-    {
-        return None;
-    }
-    let size = header + (width as usize * bits as usize).div_ceil(32) * 4 * height as usize;
-    let pixels = data.get(..size)?;
-    if field(20) != 0 && field(20) as usize != size - header
-        || header == 124 && (field(112) != 0 || field(116) != 0)
-    {
-        return None;
-    }
-    Some(Sample::Binary(
-        8,
-        format!("图片 {width}×{height} · {} KB", size.div_ceil(1000)),
-        pixels.to_vec(),
-    ))
+    .parse(data)
 }
-pub(super) fn image(mem: HGLOBAL, budget: usize) -> Option<Sample> {
-    read(mem, budget, dib)
+#[derive(Default)]
+pub struct Images {
+    budget: usize,
+    pinned: usize,
+    items: Vec<(String, Arc<Vec<u8>>)>,
+}
+impl Images {
+    fn parse(&self, data: &[u8]) -> Option<Sample> {
+        if data.len() < 40 {
+            return None;
+        }
+        let field = |i: usize| u32::from_le_bytes(data[i..i + 4].try_into().unwrap());
+        let header = field(0) as usize;
+        let width = field(4);
+        let height = (field(8) as i32).unsigned_abs();
+        let bits = u16::from_le_bytes([data[14], data[15]]);
+        if !matches!(header, 40 | 108 | 124)
+            || !(1..=32768).contains(&width)
+            || !(1..=32768).contains(&height)
+            || data[12..14] != [1, 0]
+            || !matches!(bits, 24 | 32)
+            || field(16) != 0
+            || field(32) != 0
+        {
+            return None;
+        }
+        let size = header + (width as usize * bits as usize).div_ceil(32) * 4 * height as usize;
+        let pixels = data.get(..size)?;
+        if field(20) != 0 && field(20) as usize != size - header
+            || header == 124 && (field(112) != 0 || field(116) != 0)
+        {
+            return None;
+        }
+        if let Some((key, _)) = self
+            .items
+            .iter()
+            .find(|(_, bytes)| bytes.as_slice() == pixels)
+        {
+            return Some(Sample::Repeat(key.clone()));
+        }
+        if size > self.budget.saturating_sub(self.pinned) {
+            return None;
+        }
+        Some(Sample::Binary(
+            8,
+            format!("图片 {width}×{height} · {} KB", size.div_ceil(1000)),
+            pixels.to_vec(),
+        ))
+    }
+    pub(super) fn enabled(&self) -> bool {
+        self.budget != 0
+    }
+    pub(super) fn image(&self, mem: HGLOBAL) -> Option<Sample> {
+        read(mem, self.budget, |data| self.parse(data))
+    }
 }
 pub(super) fn files(mem: HGLOBAL) -> Option<Sample> {
     read(mem, 131072, file_list)
 }
-fn read(mem: HGLOBAL, budget: usize, parse: fn(&[u8]) -> Option<Sample>) -> Option<Sample> {
+fn read(
+    mem: HGLOBAL,
+    budget: usize,
+    parse: impl FnOnce(&[u8]) -> Option<Sample>,
+) -> Option<Sample> {
     unsafe {
         if mem.is_null() {
             return None;
@@ -71,6 +106,24 @@ fn read(mem: HGLOBAL, budget: usize, parse: fn(&[u8]) -> Option<Sample>) -> Opti
     }
 }
 impl History {
+    pub fn images(&self, cfg: &Config) -> Images {
+        if !cfg.clip_images {
+            return Images::default();
+        }
+        let mut images = Images {
+            budget: cfg.image_mb * 1_000_000,
+            ..Default::default()
+        };
+        for (i, key) in self.entries.iter().enumerate() {
+            if let Some((8, data)) = self.cache.items.get(key) {
+                if i < self.pinned {
+                    images.pinned += data.len()
+                }
+                images.items.push((key.clone(), data.clone()))
+            }
+        }
+        images
+    }
     pub fn media(&self, key: &str) -> Option<Payload> {
         self.cache.items.get(key).cloned()
     }
@@ -113,6 +166,11 @@ impl History {
     }
     pub fn capture(&mut self, sample: Sample, cfg: &Config) {
         match sample {
+            Sample::Repeat(key) => {
+                if self.cache.items.contains_key(&key) {
+                    self.push_with_limit(key, cfg.clip_limit)
+                }
+            }
             Sample::Text(text) => self.push_with_limit(text, cfg.clip_limit),
             Sample::Binary(fmt, title, data) => {
                 use std::sync::atomic::{AtomicU64, Ordering};
@@ -121,7 +179,7 @@ impl History {
                     .cache
                     .items
                     .iter()
-                    .find(|(_, (f, d))| *f == fmt && d.as_slice() == data)
+                    .find(|(_, (f, d))| fmt != 8 && *f == fmt && d.as_slice() == data)
                     .map(|(k, _)| k.clone())
                     .unwrap_or_else(|| {
                         format!("\0{title} · #{}", NEXT.fetch_add(1, Ordering::Relaxed))
@@ -302,4 +360,32 @@ fn mixed_burst() {
     ));
     h.adjust(&Config::default());
     assert!(h.cache.items.is_empty());
+}
+
+#[test]
+fn repeat_without_copy() {
+    let mut bytes = vec![0; 40 + 800000];
+    bytes[0] = 40;
+    bytes[4..8].copy_from_slice(&400u32.to_le_bytes());
+    bytes[8..12].copy_from_slice(&500u32.to_le_bytes());
+    bytes[12] = 1;
+    bytes[14] = 32;
+    let mut h = History::default();
+    let cfg = Config {
+        clip_images: true,
+        image_mb: 1,
+        ..Default::default()
+    };
+    h.capture(h.images(&cfg).parse(&bytes).unwrap(), &cfg);
+    let key = h.entries[0].clone();
+    h.edit(&key, false, 30);
+    let before = h.media(&key).unwrap().1;
+    for _ in 0..100 {
+        let sample = h.images(&cfg).parse(&bytes).unwrap();
+        assert!(matches!(sample, Sample::Repeat(_)));
+        h.capture(sample, &cfg)
+    }
+    assert!(Arc::ptr_eq(&before, &h.media(&key).unwrap().1));
+    bytes[40] = 1;
+    assert!(h.images(&cfg).parse(&bytes).is_none());
 }

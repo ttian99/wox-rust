@@ -67,7 +67,7 @@ impl Panel {
                     .filter(|x| *x < f.steps.len())
                 {
                     let mut options =
-                        vec![choice("编辑步骤", "单步 JSON", Op::Edit(i, Some(index)))];
+                        vec![choice("编辑步骤", "编辑步骤参数", Op::Edit(i, Some(index)))];
                     if index > 0 {
                         options.push(choice("上移", "↑", Op::Move(i, index, -1)))
                     }
@@ -171,18 +171,10 @@ fn commit(next: Book) -> Result<()> {
     PANEL.with_borrow_mut(|p| p.flows = Some(next));
     Ok(())
 }
-pub(crate) fn save_flow(i: usize, j: Option<usize>, raw: &str) -> Result<()> {
+pub(crate) fn save_flow(i: usize, raw: &str) -> Result<()> {
     let mut next = book()?;
     let f = next.flows.get_mut(i).ok_or("工作流不存在")?;
-    if let Some(j) = j {
-        let step: Step =
-            serde_json::from_str(raw).map_err(|e| format!("步骤格式错误，第 {} 行", e.line()))?;
-        if j == f.steps.len() {
-            f.steps.push(step)
-        } else {
-            *f.steps.get_mut(j).ok_or("步骤不存在")? = step
-        }
-    } else {
+    {
         let mut lines = raw.lines();
         f.name = lines.next().unwrap_or_default().trim().into();
         f.hotkey = lines.next().unwrap_or_default().trim().into();
@@ -255,23 +247,21 @@ pub(super) unsafe fn perform(h: HWND, op: Op) -> Result<()> {
         }
         Op::Add(i, step) => {
             let f = next.flows.get(i).ok_or("工作流不存在")?;
-            let body = serde_json::to_string_pretty(&step)
-                .map_err(|_| "步骤无效")?
-                .replace('\n', "\r\n");
-            crate::settings::plugin_ui::flow(h, i, Some(f.steps.len()), body)?;
+            crate::settings::plugin_ui::step(h, i, f.steps.len(), *step)?;
             f.name.clone()
         }
         Op::Edit(i, j) => {
             let f = next.flows.get(i).ok_or("工作流不存在")?;
-            let body = match j {
-                None => format!("{}\r\n{}", f.name, f.hotkey),
-                Some(index) => serde_json::to_string_pretty(
-                    f.steps.get(index).unwrap_or(&Step::Delay { ms: 500 }),
-                )
-                .map_err(|_| "步骤无效")?
-                .replace('\n', "\r\n"),
-            };
-            crate::settings::plugin_ui::flow(h, i, j, body)?;
+            if let Some(index) = j {
+                crate::settings::plugin_ui::step(
+                    h,
+                    i,
+                    index,
+                    f.steps.get(index).ok_or("步骤不存在")?.clone(),
+                )?
+            } else {
+                crate::settings::plugin_ui::flow(h, i, format!("{}\r\n{}", f.name, f.hotkey))?
+            }
             book()?.flows.get(i).ok_or("工作流不存在")?.name.clone()
         }
         _ => {
@@ -328,6 +318,10 @@ pub(crate) unsafe fn bind(h: HWND) {
                 if f.enabled
                     && !aliases.contains_key(&f.name.to_lowercase())
                     && let Some((mods, key)) = crate::config::hotkey(&f.hotkey)
+                    && Some((mods, key)) != crate::config::hotkey(&p.cfg.hotkey)
+                    && !(p.cfg.clips
+                        && p.cfg.clip_key
+                        && Some((mods, key)) == crate::config::hotkey("Ctrl+Alt+V"))
                     && RegisterHotKey(h, 300 + i as i32, mods, key) != 0
                 {
                     p.flow_keys.insert(300 + i, f.name.clone());
@@ -351,7 +345,11 @@ fn key_conflict() {
     assert!(!b.flows[1].enabled);
 }
 
-unsafe fn start(h: HWND, plan: crate::workflow::Flow, locks: Vec<std::fs::File>) -> Result<()> {
+unsafe fn start(
+    h: HWND,
+    plan: crate::workflow::Flow,
+    locks: Vec<crate::workflow::ScriptLock>,
+) -> Result<()> {
     if PANEL.with_borrow(|p| p.run.is_some()) {
         return Err("已有工作流运行中，输入 :flow 可取消".into());
     }
@@ -367,7 +365,7 @@ pub(crate) unsafe fn tick(h: HWND) {
         return;
     };
     let before = run.progress();
-    let result = run.advance(|text| clipboard(h, text));
+    let result = run.advance(|text| private_clipboard(h, text));
     let done = !matches!(result, Ok(false));
     let progress = run.progress();
     let changed = done || before != progress;
@@ -420,7 +418,7 @@ pub(super) unsafe fn exercise(h: HWND) {
 }
 
 #[cfg(test)]
-pub(crate) unsafe fn hotkey_fixture(h: HWND) {
+pub(crate) unsafe fn hotkey_fixture(h: HWND) -> (u32, u32) {
     let mut b = Book::default();
     b.change(Op::New).unwrap();
     b.flows[0].name = "开发".into();
@@ -430,8 +428,19 @@ pub(crate) unsafe fn hotkey_fixture(h: HWND) {
         PANEL.with_borrow_mut(|p| p.flows = Some(b.clone()));
         bind(h);
         if hotkey(300).is_some() {
-            return;
+            return crate::config::hotkey(&b.flows[0].hotkey).unwrap();
         }
     }
     panic!("test hotkeys unavailable")
+}
+pub(crate) fn save_step(i: usize, j: usize, step: Step) -> Result<()> {
+    let mut b = book()?;
+    let flow = b.flows.get_mut(i).ok_or("工作流不存在")?;
+    if j == flow.steps.len() {
+        flow.steps.push(step)
+    } else {
+        *flow.steps.get_mut(j).ok_or("步骤不存在")? = step
+    }
+    flow.enabled = false;
+    commit(b)
 }

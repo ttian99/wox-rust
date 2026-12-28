@@ -347,6 +347,13 @@ fn isolated_batch_paste() {
     use windows_sys::Win32::{System::DataExchange::*, UI::Shell::DragQueryFileW};
     let system = std::env::var_os("WOX_EMPTY_CLIPBOARD_TEST").is_some();
     let peer = std::env::var("WOX_BATCH_READER").ok();
+    let mut dib = vec![0u8; 56];
+    dib[0] = 40;
+    dib[4] = 2;
+    dib[8] = 2;
+    dib[12] = 1;
+    dib[14] = 32;
+    dib[40..].copy_from_slice(&[0, 0, 255, 0, 0, 255, 0, 0, 255, 0, 0, 0, 255, 255, 255, 0]);
     let id = peer.as_ref().map_or(process::id(), |s| {
         s.split('-').next().unwrap().parse::<u32>().unwrap()
     });
@@ -384,7 +391,31 @@ fn isolated_batch_paste() {
                 assert_eq!(owner, id);
             }
             let packet = base.join("packet");
-            if mode.ends_with("-0") {
+            if mode.ends_with("-4") {
+                assert!(crate::clips::current(h, "", Default::default(), false).is_none());
+                assert_ne!(
+                    IsClipboardFormatAvailable(RegisterClipboardFormatW(w!(
+                        "ExcludeClipboardContentFromMonitorProcessing"
+                    ))),
+                    0
+                );
+                assert_ne!(IsClipboardFormatAvailable(13), 0);
+            } else if mode.ends_with("-3") {
+                let mut history = crate::clips::History::default();
+                let cfg = crate::config::Config {
+                    clip_images: true,
+                    ..Default::default()
+                };
+                let image =
+                    crate::clips::current(h, "", history.images(&cfg), false).expect("CF_DIB");
+                history.capture(image, &cfg);
+                let Action::Media(key) = &history.rows("#image", true)[0].2 else {
+                    panic!("missing bitmap")
+                };
+                let (format, bytes) = history.media(key).unwrap();
+                assert_eq!(format, 8);
+                assert_eq!(*bytes, dib);
+            } else if mode.ends_with("-0") {
                 let data = if system {
                     assert_ne!(OpenClipboard(h), 0);
                     GetClipboardData(15)
@@ -438,7 +469,12 @@ fn isolated_batch_paste() {
             }
             let mut panel = Panel::default();
             panel.marked.clone_from(&files);
-            for (i, action) in panel.batch_menu().actions.into_iter().enumerate() {
+            let mut actions = panel.batch_menu().actions;
+            if system {
+                actions.push(Action::Media("DIB".into()));
+                actions.push(Action::Ignore)
+            }
+            for (i, action) in actions.into_iter().enumerate() {
                 if !system {
                     let data = match &action {
                         Action::BatchFiles => drop_bytes(&files).unwrap(),
@@ -450,6 +486,8 @@ fn isolated_batch_paste() {
                     assert!(match action {
                         Action::BatchFiles => set_clipboard(h, 15, &drop_bytes(&files).unwrap()),
                         Action::Text(text) => clipboard(h, &text),
+                        Action::Media(_) => set_clipboard(h, 8, &dib),
+                        Action::Ignore => private_clipboard(h, "fixture"),
                         _ => false,
                     });
                 }

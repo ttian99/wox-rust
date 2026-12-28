@@ -316,7 +316,7 @@ pub unsafe fn paste_text(h: HWND, target: HWND, text: &str) -> bool {
     }
     #[cfg(test)]
     assert_clipboard_fallback_allowed();
-    if !crate::panel::clipboard(h, text) || GetForegroundWindow() != target {
+    if !crate::panel::private_clipboard(h, text) || GetForegroundWindow() != target {
         return false;
     }
     let held = GetAsyncKeyState(VK_CONTROL as i32) < 0;
@@ -644,7 +644,12 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
             if (m == WM_WTSSESSION_CHANGE && a == 8)
                 || (m == WM_POWERBROADCAST && matches!(a, 7 | 18)) =>
         {
+            crate::panel::flow::unbind(h);
             crate::settings::unbind(h);
+            if crate::panel::appearance(|cfg| cfg.clips && cfg.clip_key) {
+                crate::settings::unbind_clip(h);
+                crate::settings::bind_clip(h);
+            }
             if crate::settings::bind(h) {
                 KillTimer(h, 88);
             } else {

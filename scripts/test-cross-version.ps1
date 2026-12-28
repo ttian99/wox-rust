@@ -1,5 +1,5 @@
 # Run in a separate pwsh process with local signed release artifacts.
-param([string]$Previous='1.6.0',[string]$Current='1.7.0')
+param([string]$Previous='1.7.0',[string]$Current='1.8.0')
 $ErrorActionPreference='Stop'
 Set-Location "$PSScriptRoot/.."
 $old="target/package/WoxRust-$Previous-windows-x64"

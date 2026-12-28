@@ -9,8 +9,11 @@ pub struct Item {
     pub body: String,
     #[serde(default)]
     pub code: bool,
-    #[serde(default)]
+    #[serde(default = "private_default")]
     pub sensitive: bool,
+}
+fn private_default() -> bool {
+    true
 }
 #[derive(Default, Clone, Serialize, Deserialize)]
 pub struct Book(Vec<Item>);
@@ -129,7 +132,7 @@ impl Item {
         let mut clip = None;
         if !self.code && self.body.contains("{{clipboard}}") {
             let crate::clips::Sample::Text(value) =
-                crate::clips::current(std::ptr::null_mut(), exclude, 0, false)?
+                crate::clips::current(std::ptr::null_mut(), exclude, Default::default(), false)?
             else {
                 return None;
             };
@@ -268,4 +271,10 @@ fn private_transfer() {
     assert_eq!(other.0.len(), 1);
     assert!(other.import(&path).is_err());
     fs::remove_dir_all(dir).unwrap()
+}
+
+#[test]
+fn missing_privacy_flag() {
+    let item: Item = serde_json::from_str(r#"{"name":"x","body":"test"}"#).unwrap();
+    assert!(item.sensitive)
 }

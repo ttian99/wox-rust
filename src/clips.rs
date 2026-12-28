@@ -244,7 +244,7 @@ fn owner_path() -> Option<String> {
         crate::platform::process_path(pid)
     }
 }
-pub fn current(h: HWND, exclude: &str, budget: usize, files: bool) -> Option<Sample> {
+pub fn current(h: HWND, exclude: &str, images: media::Images, files: bool) -> Option<Sample> {
     unsafe {
         if OpenClipboard(h) == 0 {
             return None;
@@ -272,8 +272,8 @@ pub fn current(h: HWND, exclude: &str, budget: usize, files: bool) -> Option<Sam
                     None
                 };
             }
-            if budget > 0 && IsClipboardFormatAvailable(8) != 0 {
-                return media::image(GetClipboardData(8), budget);
+            if images.enabled() && IsClipboardFormatAvailable(8) != 0 {
+                return images.image(GetClipboardData(8));
             }
             if IsClipboardFormatAvailable(13) == 0 {
                 return None;

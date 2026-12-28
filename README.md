@@ -11,6 +11,19 @@ Windows x64 上的轻量启动器，使用 Rust 和原生 Win32 界面实现。�
 
 [使用指南](docs/guide.md) · [插件开发](docs/plugins.md) · [构建与发布](docs/release.md) · [第三轮开发计划](docs/p20-p29.md) · [第二轮计划与实测](docs/p10-p19.md)
 
+## v1.8.0 候选版 · 剪贴板、片段与工作流
+
+公开下载仍为 v1.7.0。以下功能可在本地候选版体验。
+
+- 在“设置 → 隐私与历史”开启剪贴板记录。图片和文件列表分别开启，限本次运行。输入 `:clip`，按 **Insert** 标记多条文本，**Ctrl + Enter** 按选择顺序粘贴。
+- 用 `:snip` 保存多行模板或代码，支持 `{{date}}`、`{{time}}` 和 `{{clipboard}}`。私密片段默认不导出。
+- 在 `:flow` 导入[示例工作流](examples/workflows.json)，检查步骤后启用“日报”。输入 `@日报 完成项目验收`，检查预览并确认，生成的文本会替换系统剪贴板。
+- 用表单编辑步骤，程序参数每行一个。工作流使用明文 JSON，仅导入可信配置。脚本每次运行需另行授权。详见[使用与安全说明](docs/guide.md#clipboard)。
+
+![剪贴板收藏分组与有序多选](docs/images/clip-groups.png)
+
+![开发工作流步骤列表](docs/images/workflow-steps.png)
+
 ## v1.7.0 · 首页与文件预览
 
 本版新增三种首页、结果分组和文件预览，详见[使用指南](docs/guide.md)。

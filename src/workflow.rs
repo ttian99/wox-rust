@@ -1,5 +1,5 @@
 mod runner;
-pub use runner::Run;
+pub use runner::{Run, ScriptLock};
 use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, path::Path};
 pub type Result<T> = std::result::Result<T, String>;
@@ -57,6 +57,23 @@ fn clean(s: &str) -> bool {
             .chars()
             .any(|c| c.is_control() || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
 }
+fn device(part: &str) -> bool {
+    let stem = part
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end()
+        .to_ascii_uppercase();
+    matches!(
+        stem.as_str(),
+        "CON" | "AUX" | "NUL" | "PRN" | "CONIN$" | "CONOUT$"
+    ) || stem
+        .strip_prefix("COM")
+        .or_else(|| stem.strip_prefix("LPT"))
+        .is_some_and(|n| {
+            n.len() == 1 && n.as_bytes()[0].is_ascii_digit() || matches!(n, "¹" | "²" | "³")
+        })
+}
 fn local(path: &str) -> bool {
     let b = path.as_bytes();
     clean(path)
@@ -67,7 +84,7 @@ fn local(path: &str) -> bool {
         && !path[2..].contains([':', '"', '*', '?', '<', '>', '|'])
         && !path
             .split(['\\', '/'])
-            .any(|part| part == ".." || part.ends_with([' ', '.']))
+            .any(|part| device(part) || part == ".." || part.ends_with([' ', '.']))
 }
 fn args_ok(args: &[String]) -> bool {
     args.len() <= 32
@@ -462,10 +479,15 @@ impl Book {
                         .split(['/', '?', '#'])
                         .next()
                         .unwrap_or_default();
-                    if authority.contains('{') {
+                    if authority.is_empty() || url.contains('\\') || authority.contains('{') {
                         return Err("网站域名不能使用变量".into());
                     }
+                    let before = url::Url::parse(url).map_err(|_| "网址无效")?;
                     *url = expand(url, true)?;
+                    if url::Url::parse(url).map_err(|_| "网址无效")?.origin() != before.origin()
+                    {
+                        return Err("不允许替换目标网站".into());
+                    }
                 }
                 Step::Text { text } => *text = expand(text, false)?,
                 Step::Program { args, .. } | Step::Script { args, .. } => {
@@ -621,4 +643,47 @@ fn example_catalog() {
     assert!(b.plan(1, r"..\other", &cfg).is_err());
     cfg.aliases = "开发 = text".into();
     assert!(b.matches("@开发", &cfg).is_empty());
+}
+
+#[test]
+fn boundaries() {
+    let mut b = sample();
+    b.flows[0].enabled = true;
+    b.flows[0].steps = vec![
+        Step::Program {
+            path: r"C:\a.exe".into(),
+            args: vec!["{{query}}".into()],
+        },
+        Step::Url {
+            url: "https://example.org/?q={{query}}".into(),
+        },
+    ];
+    let cfg = Config::default();
+    let raw = r#"中文 🦀 " | & ?#% $x"#;
+    let plan = b.plan(0, raw, &cfg).unwrap();
+    assert!(matches!(&plan.steps[0],Step::Program{args,..}if args==&[raw]));
+    let Step::Url { url } = &plan.steps[1] else {
+        panic!()
+    };
+    assert_eq!(
+        url::Url::parse(url)
+            .unwrap()
+            .query_pairs()
+            .next()
+            .unwrap()
+            .1,
+        raw
+    );
+    for v in ["\0", "a\nb", "x\u{202e}"] {
+        assert!(b.plan(0, v, &cfg).is_err())
+    }
+    assert!(b.plan(0, &"x".repeat(2048), &cfg).is_ok());
+    assert!(b.plan(0, &"x".repeat(2049), &cfg).is_err());
+    for path in [r"C:\con.txt", r"C:\Lpt1", r"C:\a\..\x", r"C:\foo.exe:bar"] {
+        assert!(!local(path))
+    }
+    b.flows[0].steps = vec![Step::Url {
+        url: "https:///{{query}}".into(),
+    }];
+    assert!(b.plan(0, "example.org", &cfg).is_err())
 }

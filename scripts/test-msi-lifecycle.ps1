@@ -2,13 +2,13 @@
 param([switch]$MetadataOnly)
 $ErrorActionPreference='Stop'
 Set-Location "$PSScriptRoot/.."
-$previous='1.6.0'
+$previous='1.7.0'
 $current=(cargo metadata --locked --offline --no-deps --format-version 1|ConvertFrom-Json).packages[0].version
 if([version]$current -le [version]$previous){throw 'Select an older baseline'}
 $old="WoxRust-$previous-windows-x64.msi"
 $baselineDir=if($MetadataOnly){'target/package'}else{$env:RUNNER_TEMP}
 $baseline="$baselineDir/$old"
-$expected='BAE3390D4B7BA58488D47AEB80AA0CCEEACD322C4F8CC0F0B3C54FAE3FEDA9E8'
+$expected='32051D43443300C203F6A61769F3CBD2F95B650A5649C38A8E0A02EA7D537E90'
 if(!$MetadataOnly){
     if(!$baselineDir -or $env:GITHUB_ACTIONS -ne 'true' -or $env:WOX_CI_HOST -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows'){throw 'Requires a disposable hosted Windows runner'}
     Invoke-WebRequest "https://github.com/ttian99/wox-rust/releases/download/v$previous/$old" -OutFile $baseline
